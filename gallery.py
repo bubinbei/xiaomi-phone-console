@@ -2,6 +2,8 @@
 
 import time
 import tkinter as tk
+from base64 import b64encode
+from pathlib import Path
 from tkinter import ttk
 
 
@@ -12,6 +14,7 @@ MUTED = "#516961"
 LINE = "#d9e3dd"
 GREEN = "#13694f"
 SELECT = "#d9eee2"
+MEDIA = Path(__file__).resolve().parent / "gallery_media"
 
 
 class Workspace(tk.Frame):
@@ -97,15 +100,19 @@ class Gallery(tk.Frame):
         tk.Label(card, text=detail, bg=PAPER, fg=MUTED, font=("Segoe UI", 10), anchor="w").pack(fill="x", pady=(3, 10))
         return card
 
-    def setting(self, title, detail, kind, options, value, actual, apply, undo):
-        card = self.panel(title, detail)
+    def setting(self, title, detail, kind, options, value, actual, apply, undo, capture):
+        captures = [MEDIA / f"{kind}-{number}.png" for number, _ in options]
+        real_pair = all(path.is_file() for path in captures)
+        card = self.panel(title, f"{detail}  ·  {'Снимки Xiaomi 15' if real_pair else 'Иллюстрация'}")
         row = tk.Frame(card, bg=PAPER)
         row.pack(fill="x")
         row.columnconfigure((0, 1), weight=1, uniform="options")
+        pictures = {}
         for i, (number, name) in enumerate(options):
             variant = tk.Frame(row, bg=PAPER)
             variant.grid(row=0, column=i, padx=(0, 7) if i == 0 else (7, 0), sticky="ew")
-            picture = Demo(variant, kind, number)
+            picture = Demo(variant, kind, number, captures[i] if real_pair else None)
+            pictures[number] = picture
             picture.pack(fill="x")
             choose = ttk.Radiobutton(variant, text=name, value=number, variable=value)
             choose.pack(fill="x", pady=(3, 0))
@@ -133,16 +140,28 @@ class Gallery(tk.Frame):
             tk.Label(tools, text="мс" if kind == "timeout" else "×" if kind in ("window", "transition", "duration") else "Значение",
                      bg=PAPER, fg=MUTED, font=("Segoe UI", 9)).pack(side="right")
 
+        def capture_variant():
+            number = value.get()
+            capture(number if number in pictures else None,
+                    lambda data: pictures[number].show_capture(data))
+
+        ttk.Button(card, text="Снять выбранный вариант", command=capture_variant).pack(anchor="w", pady=(6, 0))
+
 
 class Demo(tk.Canvas):
-    def __init__(self, parent, kind, number):
+    def __init__(self, parent, kind, number, source=None):
         super().__init__(parent, height=119, width=165, bd=0, highlightthickness=2,
                          highlightbackground=LINE, bg="#edf4ee", cursor="hand2")
         self.kind = kind
         self.value = number
+        self.capture = tk.PhotoImage(file=source) if source else None
         self.animation = None
         self.phase = 1.0
         self.bind("<Configure>", lambda _: self.draw(self.phase))
+
+    def show_capture(self, data):
+        self.capture = tk.PhotoImage(data=b64encode(data), format="png")
+        self.draw(self.phase)
 
     def play(self):
         if self.kind not in ("window", "transition", "duration"):
@@ -163,6 +182,15 @@ class Demo(tk.Canvas):
         self.phase = phase
         self.delete("all")
         center = self.winfo_width() / 2
+        if self.capture:
+            height = self.winfo_height()
+            step = max(1, (self.capture.height() - 1) // max(1, height - 6) + 1,
+                       (self.capture.width() - 1) // max(1, self.winfo_width() - 6) + 1)
+            self.display = self.capture if step == 1 else self.capture.subsample(step)
+            self.create_image(center, height / 2, image=self.display)
+            self.create_text(self.winfo_width() - 8, height - 8, text="Снимок", fill=GREEN,
+                             anchor="se", font=("Segoe UI", 8, "bold"))
+            return
         kind = self.kind
         if kind in ("height", "inset"):
             height = 28 if (kind == "height" and self.value == "99") else 40

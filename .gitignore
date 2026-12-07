@@ -3,5 +3,6 @@ __pycache__/
 platform-tools/
 *.apk
 *.png
+!gallery_media/*.png
 *.log
 .venv/

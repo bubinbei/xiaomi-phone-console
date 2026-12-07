@@ -508,7 +508,8 @@ class Console:
                 controls[key] = value
                 gallery.setting(title, detail, kind, options, value, self.actual[key],
                                 lambda k=key: self.update_setting(k),
-                                lambda k=key: self.update_setting(k, True))
+                                lambda k=key: self.update_setting(k, True),
+                                lambda selected, show, k=key: self.capture_variant(k, selected, show))
 
         icons = gallery.panel("Значки строки состояния", "Схемы оформления батареи. Выбери доступный стиль в меню Turbo OS.")
         examples = tk.Frame(icons, bg=PAPER)
@@ -530,6 +531,27 @@ class Console:
         if key[0] == "global" and key[1].endswith("_scale") and re.fullmatch(r"\d+(?:\.\d+)?", value):
             value = str(float(value))
         return f"На телефоне · {labels.get(value, value) if value != 'null' else 'по умолчанию'}"
+
+    def capture_variant(self, key, selected, show):
+        if selected is None:
+            self.note.set("Выбери один из двух вариантов на карточке.")
+            return
+
+        def take():
+            current = self.phone.shell("settings", "get", *key)
+            if self.display_value(key, current) != self.display_value(key, selected):
+                raise RuntimeError("Перед съёмкой примени выбранный вариант на телефоне.")
+            return self.phone.screenshot()
+
+        def done(data):
+            try:
+                show(data)
+            except tk.TclError:
+                self.note.set("Не удалось прочитать снимок с телефона.")
+            else:
+                self.note.set("Снимок добавлен к карточке до закрытия пульта.")
+
+        self.task(take, done)
 
     def make_preview(self, tabs):
         page = ttk.Frame(tabs.content, padding=16)
