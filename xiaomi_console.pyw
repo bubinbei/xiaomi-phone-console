@@ -57,6 +57,7 @@ SECTIONS = {
     "Все настройки": "SETTINGS",
 }
 AWAKE_KEY = ("global", "stay_on_while_plugged_in")
+HEIGHT_KEY = ("global", "custom_status_bar_height")
 STATE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "XiaomiPhoneConsole"
 AWAKE_FILE = STATE_DIR / "screen-sessions.json"
 PACKAGE = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+\Z")
@@ -208,6 +209,31 @@ class Phone:
         if not data.startswith(b"\x89PNG\r\n\x1a\n"):
             raise RuntimeError("Android не вернул снимок экрана.")
         return data
+
+    def status_height_snapshot(self, trial=None):
+        value = self.read_controls()[HEIGHT_KEY]
+        self.shell("am", "start", "-W", "-a", "android.settings.DISPLAY_SETTINGS")
+        changed = trial is not None and value != str(trial)
+        try:
+            if changed and self.set_control(HEIGHT_KEY, str(trial)) != str(trial):
+                raise RuntimeError("Android не подтвердил пробное значение высоты.")
+            for _ in range(5):
+                time.sleep(.24)
+                state = self.shell("dumpsys", "window", "displays")
+                focused = re.search(r"mCurrentFocus=.*\bcom\.android\.settings/", state)
+                edge = re.search(r"type=statusBars frame=\[0,0\]\[\d+,(\d+)\] visible=true", state)
+                if focused and edge:
+                    pixels = int(edge[1])
+                    setting = trial if trial is not None else int(value) if value.isdecimal() else pixels
+                    result = self.screenshot(), pixels, setting
+                    break
+            else:
+                raise RuntimeError("Разблокируй телефон и повтори съёмку верхней строки.")
+        finally:
+            if changed:
+                if self.set_control(HEIGHT_KEY, value) != value:
+                    raise RuntimeError("Не удалось подтвердить возврат исходной высоты строки состояния.")
+        return result
 
     def shell(self, *args, timeout=16):
         if not self.serial:
@@ -497,7 +523,8 @@ class Console:
         ttk.Button(buttons, text="Остановить", command=lambda: self.change_awake(False)).pack(side="left")
         ttk.Checkbutton(buttons, text="При подключении по USB", variable=self.auto_awake,
                         command=self.toggle_auto_awake).pack(side="left", padx=(13, 0))
-        sections = {"Экран": list(STANDARD)[:2], "Анимации": list(STANDARD)[2:], "Turbo OS": list(CONTROLS)}
+        sections = {"Экран": list(STANDARD)[:2], "Анимации": list(STANDARD)[2:],
+                    "Turbo OS": [HEIGHT_KEY, *(key for key in CONTROLS if key != HEIGHT_KEY)]}
         for section, keys in sections.items():
             if section != "Экран":
                 gallery.heading(section)
@@ -506,6 +533,12 @@ class Console:
                 value = tk.StringVar()
                 controls = self.values if key in CONTROLS else self.standard_values
                 controls[key] = value
+                if key == HEIGHT_KEY:
+                    self.status_height = gallery.status_height(value, self.actual[key], self.refresh_status_height,
+                                                               lambda: self.refresh_status_height(trial=True),
+                                                               lambda: self.update_setting(HEIGHT_KEY),
+                                                               lambda: self.update_setting(HEIGHT_KEY, True), CONTROLS[key][1:])
+                    continue
                 gallery.setting(title, detail, kind, options, value, self.actual[key],
                                 lambda k=key: self.update_setting(k),
                                 lambda k=key: self.update_setting(k, True),
@@ -552,6 +585,28 @@ class Console:
                 self.note.set("Снимок добавлен к карточке до закрытия пульта.")
 
         self.task(take, done)
+
+    def refresh_status_height(self, trial=False):
+        selected = None
+        if trial:
+            raw = self.values[HEIGHT_KEY].get()
+            _, low, high = CONTROLS[HEIGHT_KEY]
+            if not raw.isdecimal() or not low <= int(raw) <= high:
+                self.note.set(f"Введи высоту от {low} до {high}.")
+                return
+            selected = int(raw)
+
+        def loaded(result):
+            if trial:
+                self.status_height.set_trial(*result)
+                message = "Пробный снимок справа. Исходная настройка возвращена."
+            else:
+                self.status_height.set_current(*result)
+                self.actual[HEIGHT_KEY].set(self.display_value(HEIGHT_KEY, str(result[2])))
+                message = "Слева текущий снимок строки состояния."
+            self.note.set(message)
+
+        self.task(lambda: self.phone.status_height_snapshot(selected), loaded)
 
     def make_preview(self, tabs):
         page = ttk.Frame(tabs.content, padding=16)
@@ -629,6 +684,8 @@ class Console:
             controls[key].set("" if verified == "null" else verified)
             self.actual[key].set(self.display_value(key, verified))
             self.note.set(f"«{label}» — {verified if verified != 'null' else 'по умолчанию'}.")
+            if key == HEIGHT_KEY:
+                self.refresh_status_height()
 
         self.task(action, done)
 

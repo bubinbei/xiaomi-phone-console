@@ -100,6 +100,10 @@ class Gallery(tk.Frame):
         tk.Label(card, text=detail, bg=PAPER, fg=MUTED, font=("Segoe UI", 10), anchor="w").pack(fill="x", pady=(3, 10))
         return card
 
+    def status_height(self, value, actual, refresh, trial, apply, undo, limits):
+        card = self.panel("Высота строки состояния", "Пунктир отмечает нижний край строки. Ниже видна часть системных настроек.")
+        return StatusHeight(card, value, actual, refresh, trial, apply, undo, limits)
+
     def setting(self, title, detail, kind, options, value, actual, apply, undo, capture):
         captures = [MEDIA / f"{kind}-{number}.png" for number, _ in options]
         real_pair = all(path.is_file() for path in captures)
@@ -148,6 +152,116 @@ class Gallery(tk.Frame):
         ttk.Button(card, text="Снять выбранный вариант", command=capture_variant).pack(anchor="w", pady=(6, 0))
 
 
+class StatusHeight:
+    def __init__(self, card, value, actual, refresh, trial, apply, undo, limits):
+        self.value = value
+        self.low, self.high = limits
+        self.source = tk.PhotoImage(file=MEDIA / "status-context.png")
+        self.edge = 99
+        self.baseline = 99
+        self.trial = None
+        self.pending = None
+        self.sliding = False
+        row = tk.Frame(card, bg=PAPER)
+        row.pack(fill="x")
+        row.columnconfigure((0, 1), weight=1, uniform="height")
+        self.views = []
+        for column, title in enumerate(("Как сейчас", "Как станет")):
+            section = tk.Frame(row, bg=PAPER)
+            section.grid(row=0, column=column, sticky="nsew", padx=(0, 7) if column == 0 else (7, 0))
+            tk.Label(section, text=title, bg=PAPER, fg=INK, font=("Segoe UI", 11, "bold")).pack(anchor="w")
+            canvas = tk.Canvas(section, width=220, height=179, bg="#edf4ee", bd=0,
+                               highlightbackground=LINE, highlightthickness=1)
+            canvas.pack(fill="x", pady=(5, 6))
+            canvas.bind("<Configure>", self.schedule)
+            self.views.append(canvas)
+            if column == 0:
+                self.caption = tk.StringVar(value="Пример · 99")
+                tk.Label(section, textvariable=self.caption, bg=PAPER, fg=MUTED).pack(anchor="w")
+                ttk.Button(section, text="Открыть настройки и снять", command=refresh).pack(anchor="w", pady=(6, 0))
+            else:
+                self.estimate = tk.StringVar()
+                tk.Label(section, textvariable=self.estimate, bg=PAPER, fg=MUTED).pack(anchor="w")
+                controls = tk.Frame(section, bg=PAPER)
+                controls.pack(fill="x", pady=(6, 0))
+                ttk.Entry(controls, textvariable=value, width=5).pack(side="right", padx=(8, 0))
+                self.scale = ttk.Scale(controls, from_=self.low, to=self.high, command=self.drag)
+                self.scale.pack(side="left", fill="x", expand=True)
+                ttk.Button(section, text="Снять с этим значением", command=trial).pack(anchor="w", pady=(6, 0))
+        actions = tk.Frame(card, bg=PAPER)
+        actions.pack(fill="x", pady=(10, 0))
+        tk.Label(actions, textvariable=actual, bg=PAPER, fg=MUTED).pack(side="left")
+        ttk.Button(actions, text="Вернуть", command=undo).pack(side="right", padx=(6, 0))
+        ttk.Button(actions, text="Применить", style="Accent.TButton", command=apply).pack(side="right")
+        self.value.trace_add("write", self.schedule)
+        self.schedule()
+
+    def drag(self, number):
+        if self.sliding:
+            return
+        self.value.set(str(round(float(number))))
+
+    def set_current(self, data, edge, setting):
+        self.source = tk.PhotoImage(data=b64encode(data), format="png")
+        self.edge, self.baseline = edge, setting
+        self.trial = None
+        self.caption.set(f"Снимок телефона · граница {edge} px")
+        if not self.value.get():
+            self.value.set(str(setting))
+        self.schedule()
+
+    def set_trial(self, data, edge, setting):
+        self.trial = (setting, edge, tk.PhotoImage(data=b64encode(data), format="png"))
+        self.schedule()
+
+    def schedule(self, *_):
+        if self.pending is None:
+            self.pending = self.views[0].after_idle(self.draw)
+
+    def draw(self):
+        self.pending = None
+        raw = self.value.get()
+        selected = int(raw) if raw.isdecimal() and self.low <= int(raw) <= self.high else self.baseline
+        self.sliding = True
+        self.scale.set(min(self.high, max(self.low, selected)))
+        self.sliding = False
+        self.render(self.views[0], self.source, self.edge)
+        if self.trial and self.trial[0] == selected:
+            _, edge, source = self.trial
+            self.estimate.set(f"Снимок телефона · граница {edge} px")
+            self.render(self.views[1], source, edge)
+        else:
+            self.estimate.set(f"Макет значков · граница по снимку {self.edge} px")
+            self.render(self.views[1], self.source, self.edge, (selected - self.baseline) / 4)
+
+    def render(self, view, source, edge, offset=0):
+        view.delete("all")
+        sw, sh = source.width(), source.height()
+        width, height = view.winfo_width(), view.winfo_height()
+        factor = max(1, (sw + max(40, width - 18) - 1) // max(40, width - 18))
+        shown_w = (sw + factor - 1) // factor
+        bar = max(1, round(edge / factor))
+        image = tk.PhotoImage(width=shown_w, height=min(height - 18, (sh + factor - 1) // factor)) if height > 36 else None
+        if image is None:
+            return
+        sample = source.get(sw // 2, min(sh - 1, edge // 2))
+        image.put("#%02x%02x%02x" % sample, to=(0, 0, shown_w, image.height()))
+        reduced = source.subsample(factor)
+        shift = round(offset / factor)
+        start = max(0, -shift)
+        end = min(bar, bar - shift, reduced.height())
+        if end > start:
+            image.tk.call(image, "copy", reduced, "-from", 0, start, shown_w, end, "-to", 0, start + shift)
+        body = min(image.height() - bar, reduced.height() - bar)
+        if body > 0:
+            image.tk.call(image, "copy", reduced, "-from", 0, bar, shown_w, bar + body, "-to", 0, bar)
+        x, y = (width - shown_w) // 2, 9
+        view.image = image
+        view.create_image(x, y, image=image, anchor="nw")
+        view.create_rectangle(x, y, x + shown_w, y + image.height(), outline="#8aab9e")
+        view.create_line(x, y + bar, x + shown_w, y + bar, fill="#379b79", dash=(4, 3), width=2)
+
+
 class Demo(tk.Canvas):
     def __init__(self, parent, kind, number, source=None):
         super().__init__(parent, height=119, width=165, bd=0, highlightthickness=2,
@@ -192,9 +306,9 @@ class Demo(tk.Canvas):
                              anchor="se", font=("Segoe UI", 8, "bold"))
             return
         kind = self.kind
-        if kind in ("height", "inset"):
-            height = 28 if (kind == "height" and self.value == "99") else 40
-            top = 7 if (kind == "inset" and self.value == "12") else 14
+        if kind == "inset":
+            height = 40
+            top = 7 if self.value == "12" else 14
             x, y = center - 79, 24
             self.create_rectangle(x, y, x + 158, 109, fill="#bcd6ca", outline="")
             self.create_rectangle(x, y, x + 158, y + height, fill="#193e38", outline="")
