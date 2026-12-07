@@ -1,0 +1,786 @@
+"""Локальный USB-пульт для Xiaomi 15. Python 3.10+ и Android Platform-Tools."""
+
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+import tkinter as tk
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+
+ROOT = Path(__file__).resolve().parent
+ADB_CANDIDATES = (
+    ROOT / "platform-tools" / "adb.exe",
+    ROOT.parent / "work" / "platform-tools" / "adb.exe",
+)
+CONTROLS = {
+    ("system", "desktop_goose_enable"): ("Гусь на рабочем столе", 0, 1),
+    ("global", "custom_status_bar_height"): ("Высота строки состояния", 90, 140),
+    ("system", "custom_status_bar_top"): ("Верхний отступ значков", 0, 30),
+}
+STANDARD = {
+    ("system", "screen_off_timeout"): ("Тайм-аут экрана, мс", 15000, 600000),
+    ("system", "screen_brightness_mode"): ("Автояркость", 0, 1),
+    ("global", "window_animation_scale"): ("Анимация окон", 0, 10),
+    ("global", "transition_animation_scale"): ("Переходы между окнами", 0, 10),
+    ("global", "animator_duration_scale"): ("Длительность анимаций", 0, 10),
+}
+SECTIONS = {
+    "Экран": "DISPLAY_SETTINGS", "Звук": "SOUND_SETTINGS", "Wi-Fi": "WIFI_SETTINGS",
+    "Bluetooth": "BLUETOOTH_SETTINGS", "Батарея": "BATTERY_SAVER_SETTINGS",
+    "Уведомления": "NOTIFICATION_SETTINGS", "Приложения": "APPLICATION_SETTINGS",
+    "Все настройки": "SETTINGS",
+}
+AWAKE_KEY = ("global", "stay_on_while_plugged_in")
+STATE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "XiaomiPhoneConsole"
+AWAKE_FILE = STATE_DIR / "screen-sessions.json"
+PACKAGE = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+\Z")
+FOLDERS = ("DCIM", "Pictures", "Movies", "Download", "Documents")
+
+
+def cpu_seconds(value):
+    """Parse the cumulative CPU TIME column, not elapsed process lifetime."""
+    days, dash, clock = value.partition("-")
+    if not dash:
+        days, clock = "0", days
+    fields = clock.split(":")
+    if len(fields) not in (2, 3):
+        raise ValueError(value)
+    total = sum(float(field) * 60**i for i, field in enumerate(reversed(fields)))
+    return int(days) * 86400 + total
+
+
+def parse_processes(output):
+    processes = {}
+    for line in output.splitlines():
+        fields = line.strip().split(maxsplit=3)
+        if len(fields) != 4 or not fields[0].isdigit():
+            continue
+        pid, uid, elapsed, args = fields
+        name = args.split()[0]
+        try:
+            processes[(pid, uid, name)] = cpu_seconds(elapsed)
+        except ValueError:
+            continue
+    if not processes:
+        raise RuntimeError("Android не вернул читаемые счётчики CPU.")
+    return processes
+
+
+class Phone:
+    def __init__(self):
+        self.adb = next((str(path) for path in ADB_CANDIDATES if path.is_file()),
+                        shutil.which("adb"))
+        self.serial = None
+
+    def command(self, *args, timeout=16, binary=False):
+        if not self.adb:
+            raise RuntimeError("Укажи adb.exe кнопкой «Выбрать ADB».")
+        try:
+            result = subprocess.run(
+                [self.adb, *args], capture_output=True, timeout=timeout,
+                encoding=None if binary else "utf-8", errors=None if binary else "replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Телефон не ответил вовремя. Проверь USB-подключение.") from exc
+        if result.returncode:
+            error = result.stderr or result.stdout
+            if binary:
+                error = error.decode("utf-8", errors="replace")
+            raise RuntimeError(error.strip() or "Ошибка ADB.")
+        return result.stdout if binary else result.stdout.strip()
+
+    def connect(self):
+        serial = self.usb_serial()
+        if not serial:
+            raise RuntimeError("Подключи один Android по USB и подтверди отладку на телефоне.")
+        self.serial = serial
+        return self.shell("getprop", "ro.product.device"), self.shell("getprop", "ro.build.version.incremental")
+
+    def usb_serial(self):
+        try:
+            if self.command("-d", "get-state", timeout=3) == "device":
+                return self.command("-d", "get-serialno", timeout=3)
+        except RuntimeError:
+            pass
+        return None
+
+    def keep_awake(self, start):
+        if not self.serial or self.usb_serial() != self.serial:
+            raise RuntimeError("Подключи выбранный телефон по USB.")
+        sessions = self.screen_sessions()
+        current = self.shell("settings", "get", *AWAKE_KEY)
+        existing = sessions.get(self.serial)
+        if not start:
+            if not existing:
+                return "Пульт не включал режим экрана на этом телефоне."
+            return self.restore_awake(self.serial, sessions, current)
+        if existing and current == existing["applied"]:
+            if existing["until"] > time.time():
+                minutes = max(1, int((existing["until"] - time.time() + 59) // 60))
+                return f"Режим экрана уже активен, осталось около {minutes} мин."
+            self.restore_awake(self.serial, sessions, current)
+            current = self.shell("settings", "get", *AWAKE_KEY)
+        if current != "null" and not re.fullmatch(r"\d{1,8}", current):
+            raise RuntimeError("Android вернул неизвестное значение режима экрана.")
+        mask = 0 if current == "null" else int(current)
+        if mask & 2:
+            if sessions.pop(self.serial, None):
+                self.save_screen_sessions(sessions)
+            return "Android уже настроен держать экран включённым при USB-питании."
+        value = str(mask | 2)
+        sessions[self.serial] = {"original": current, "applied": value, "until": time.time() + 3600}
+        self.save_screen_sessions(sessions)
+        self.shell("settings", "put", *AWAKE_KEY, value)
+        if self.shell("settings", "get", *AWAKE_KEY) != value:
+            raise RuntimeError("Android не подтвердил режим экрана.")
+        return "Включён режим экрана на 60 минут при USB-питании."
+
+    def screen_sessions(self):
+        try:
+            return json.loads(AWAKE_FILE.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+
+    def save_screen_sessions(self, sessions):
+        AWAKE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        draft = AWAKE_FILE.with_suffix(".tmp")
+        draft.write_text(json.dumps(sessions), encoding="utf-8")
+        draft.replace(AWAKE_FILE)
+
+    def restore_awake(self, serial, sessions, current):
+        entry = sessions[serial]
+        if current == entry["applied"]:
+            original = entry["original"]
+            if original == "null":
+                self.command("-s", serial, "shell", "settings", "delete", *AWAKE_KEY)
+            else:
+                if not re.fullmatch(r"\d{1,8}", original):
+                    raise RuntimeError("Не удалось прочитать исходное значение режима экрана.")
+                self.command("-s", serial, "shell", "settings", "put", *AWAKE_KEY, original)
+            if self.command("-s", serial, "shell", "settings", "get", *AWAKE_KEY) != original:
+                raise RuntimeError("Android не подтвердил возврат режима экрана.")
+            result = "Исходный режим экрана восстановлен."
+        else:
+            result = "Режим экрана уже изменён на телефоне. Текущее значение сохранено."
+        sessions.pop(serial)
+        self.save_screen_sessions(sessions)
+        return result
+
+    def check_awake(self, previous, serial, *, closing=False):
+        sessions = self.screen_sessions()
+        entry = sessions.get(serial)
+        if entry and (closing or entry["until"] <= time.time() or previous != serial):
+            current = self.command("-s", serial, "shell", "settings", "get", *AWAKE_KEY)
+            return self.restore_awake(serial, sessions, current)
+        return None
+
+    def screenshot(self):
+        if not self.serial:
+            raise RuntimeError("Сначала подключи телефон.")
+        data = self.command("-s", self.serial, "exec-out", "screencap", "-p", binary=True)
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise RuntimeError("Android не вернул снимок экрана.")
+        return data
+
+    def shell(self, *args, timeout=16):
+        if not self.serial:
+            raise RuntimeError("Сначала нажми «Подключиться».")
+        # All dynamic shell arguments are package IDs or numeric settings validated by callers.
+        return self.command("-s", self.serial, "shell", *args, timeout=timeout)
+
+    def read_controls(self):
+        if self.shell("getprop", "ro.product.device") != "dada" or "package:" not in self.shell("pm", "path", "com.turbo.settings"):
+            raise RuntimeError("Эти настройки доступны на Xiaomi 15 dada с Turbo OS.")
+        return {key: self.shell("settings", "get", *key) for key in CONTROLS}
+
+    def set_control(self, key, value):
+        if key in CONTROLS:
+            self.read_controls()
+        elif key not in STANDARD:
+            raise ValueError(key)
+        if value == "null":
+            self.shell("settings", "delete", *key)
+        else:
+            if not re.fullmatch(r"\d+(?:\.\d+)?", value):
+                raise ValueError(value)
+            self.shell("settings", "put", *key, value)
+        return self.shell("settings", "get", *key)
+
+    def packages(self):
+        rows = self.shell("pm", "list", "packages", "--user", "0", "-3", "-U")
+        return sorted(match.group(1) for line in rows.splitlines()
+                      if (match := re.match(r"package:([^\s]+)", line)))
+
+    def app_action(self, action, package):
+        if not PACKAGE.fullmatch(package) or package not in self.packages():
+            raise RuntimeError("Выбери обычное приложение из списка.")
+        if action == "stop":
+            self.shell("am", "force-stop", "--user", "0", package)
+        else:
+            self.shell("am", "start", "-a", "android.settings.APPLICATION_DETAILS_SETTINGS",
+                       "-d", "package:" + package)
+
+    def settings_nodes(self):
+        path = f"/data/local/tmp/xiaomi-console-{os.getpid()}.xml"
+        try:
+            self.shell("uiautomator", "dump", path, timeout=9)
+            return list(ET.fromstring(self.shell("cat", path)).iter("node"))
+        finally:
+            self.shell("rm", "-f", path)
+
+    def open_turbo_icons(self):
+        self.read_controls()
+        self.shell("am", "start", "-a", "android.settings.SETTINGS", "-f", "0x10008000")
+        for target in ("Модификации TURBO", "Иконки элементов"):
+            for attempt in range(6):
+                nodes = self.settings_nodes()
+                visible = [node for node in nodes if node.get("package") == "com.android.settings"]
+                if not visible:
+                    raise RuntimeError("Разблокируй экран, затем повтори открытие меню.")
+                row = next((node for node in visible if node.get("text") == target), None)
+                if row is not None:
+                    x1, y1, x2, y2 = bounds(row)
+                    self.shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+                    break
+                scroll = next((n for n in visible if n.get("scrollable") == "true"
+                               and n.get("class", "").endswith(("RecyclerView", "ScrollView", "ListView"))), None)
+                if scroll is None or attempt == 5:
+                    raise RuntimeError(f"Пункт «{target}» не найден. Открой его вручную в настройках.")
+                x1, y1, x2, y2 = bounds(scroll)
+                x = str((x1 + x2) // 2)
+                self.shell("input", "swipe", x, str(y2 - 100), x, str(y1 + 160), "500")
+        labels = {node.get("text") for node in self.settings_nodes()}
+        if "Стиль иконки Батареи" not in labels:
+            raise RuntimeError("Телефон не открыл настройки стилей. Проверь разрешение на управление по USB.")
+
+    def storage(self):
+        raw = self.shell("df", "-h", "/data", "/sdcard")
+        volumes = []
+        for line in raw.splitlines()[1:]:
+            fields = line.split()
+            if len(fields) >= 6:
+                volumes.append((fields[-1], fields[1], fields[2], fields[3], fields[4]))
+        if not volumes:
+            raise RuntimeError("Android не вернул данные о хранилище.")
+        return volumes
+
+    def copy_folder(self, name, target):
+        if name not in FOLDERS:
+            raise ValueError(name)
+        dest = Path(target) / ("Xiaomi15_" + name + "_" + time.strftime("%Y%m%d_%H%M%S"))
+        dest.mkdir(exist_ok=False)
+        self.command("-s", self.serial, "pull", "/sdcard/" + name + "/.", str(dest), timeout=900)
+        return dest
+
+
+def bounds(node):
+    return tuple(map(int, re.findall(r"\d+", node.get("bounds", ""))))
+
+
+class Console:
+    def __init__(self, window):
+        self.window = window
+        self.phone = Phone()
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.busy = False
+        self.recording = False
+        self.previous = None
+        self.samples = []
+        self.record_start = None
+        self.sample_timer = None
+        self.before = {}
+        self.packages = []
+        self.images = {}
+        self.usb_seen = None
+        self.auto_attempted = None
+
+        window.title("Xiaomi 15 · Пульт Turbo OS")
+        window.geometry("990x740")
+        window.minsize(820, 620)
+        window.configure(bg="#182236")
+        window.protocol("WM_DELETE_WINDOW", self.close)
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure("TNotebook.Tab", padding=(17, 10), font=("Segoe UI", 10))
+        style.configure("TButton", padding=(10, 7))
+        style.configure("TLabel", font=("Segoe UI", 10))
+        style.configure("Treeview", rowheight=27, font=("Segoe UI", 10))
+
+        header = tk.Frame(window, bg="#182236", padx=24, pady=16)
+        header.pack(fill="x")
+        tk.Label(header, text="Пульт Xiaomi 15", bg="#182236", fg="white",
+                 font=("Segoe UI", 22, "bold")).pack(side="left")
+        ttk.Button(header, text="Подключиться", command=self.connect).pack(side="right")
+        ttk.Button(header, text="Выбрать ADB", command=self.choose_adb).pack(side="right", padx=8)
+        self.note = tk.StringVar(value="Подключи Xiaomi по USB и разреши отладку на телефоне.")
+        tk.Label(window, textvariable=self.note, bg="#dbe8f6", fg="#172941", anchor="w", padx=24,
+                 pady=10, wraplength=950, justify="left").pack(fill="x")
+
+        tabs = ttk.Notebook(window)
+        tabs.pack(fill="both", expand=True, padx=18, pady=(13, 17))
+        self.make_general(tabs)
+        self.make_settings(tabs)
+        self.make_preview(tabs)
+        self.make_storage(tabs)
+        self.make_apps(tabs)
+        self.make_cpu(tabs)
+        self.window.after(1500, self.poll_usb)
+
+    def task(self, action, callback, *, quiet=False, failure=None):
+        if self.busy:
+            if not quiet:
+                self.note.set("Дождись завершения текущей команды.")
+            return False
+        self.busy = True
+        future = self.pool.submit(action)
+
+        def finish():
+            if not future.done():
+                self.window.after(85, finish)
+                return
+            self.busy = False
+            try:
+                result = future.result()
+            except Exception as exc:
+                self.note.set(str(exc))
+                if failure:
+                    failure()
+            else:
+                callback(result)
+
+        self.window.after(85, finish)
+        return True
+
+    def choose_adb(self):
+        if self.busy or self.recording:
+            return
+        path = filedialog.askopenfilename(title="Выбери adb.exe", filetypes=[("ADB", "adb.exe")])
+        if path:
+            self.phone.adb = path
+            self.connect()
+
+    def connect(self, *, automatic=False):
+        if self.busy:
+            return
+        if self.recording:
+            self.stop_cpu()
+
+        def action():
+            device, build = self.phone.connect()
+            standard = {key: self.phone.shell("settings", "get", *key) for key in STANDARD}
+            return device, build, standard
+
+        def connected(result):
+            self.before.clear()
+            self.packages.clear()
+            self.apps_list.delete(0, tk.END)
+            self.samples.clear()
+            self.draw()
+            self.clear_preview()
+            for key, value in result[2].items():
+                self.standard_values[key].set(value)
+            for value in self.values.values():
+                value.set("")
+            self.note.set(f"Подключён {result[0]} · {result[1]}")
+            if automatic or self.auto_awake.get():
+                self.auto_attempted = self.phone.serial
+                self.change_awake(True)
+            elif result[0] == "dada":
+                self.refresh_controls(silent=True)
+
+        self.task(action, connected)
+
+    def poll_usb(self):
+        previous = self.usb_seen
+
+        def detect():
+            serial = self.phone.usb_serial()
+            return serial, self.phone.check_awake(previous, serial) if serial else None
+
+        def observed(result):
+            serial, message = result
+            self.usb_seen = serial
+            if message:
+                self.note.set(message)
+            if not serial:
+                self.auto_attempted = None
+            elif self.auto_awake.get() and serial != self.auto_attempted:
+                self.auto_attempted = serial
+                self.connect(automatic=True)
+
+        if self.phone.adb and not self.busy and (self.auto_awake.get() or AWAKE_FILE.exists()):
+            self.task(detect, observed, quiet=True)
+        self.window.after(2500, self.poll_usb)
+
+    def toggle_auto_awake(self):
+        self.auto_attempted = None
+
+    def change_awake(self, start):
+        def done(message):
+            if start:
+                self.usb_seen = self.phone.serial
+            self.note.set(message)
+        self.task(lambda: self.phone.keep_awake(start), done)
+
+    def make_general(self, tabs):
+        page = ttk.Frame(tabs, padding=23)
+        tabs.add(page, text="Android")
+        self.auto_awake = tk.BooleanVar()
+        self.standard_values = {}
+        ttk.Checkbutton(page, text="При подключении по USB запускать режим экрана на 60 минут",
+                        variable=self.auto_awake, command=self.toggle_auto_awake).grid(row=0, columnspan=4, sticky="w")
+        ttk.Button(page, text="Начать 60 минут", command=lambda: self.change_awake(True)).grid(row=1, column=0, sticky="w", pady=5)
+        ttk.Button(page, text="Остановить", command=lambda: self.change_awake(False)).grid(row=1, column=1, sticky="w")
+        ttk.Label(page, text="При USB-питании. Оставь пульт открытым для возврата настройки по таймеру.").grid(row=2, columnspan=4, sticky="w", pady=5)
+        for row, (key, (label, low, high)) in enumerate(STANDARD.items(), 3):
+            value = tk.StringVar()
+            self.standard_values[key] = value
+            ttk.Label(page, text=label).grid(row=row, column=0, sticky="w", pady=3)
+            if high == 1:
+                ttk.Checkbutton(page, variable=value, onvalue="1", offvalue="0").grid(row=row, column=1)
+            else:
+                ttk.Spinbox(page, from_=low, to=high, increment=0.5 if high == 10 else 15000,
+                            textvariable=value, width=9).grid(row=row, column=1, padx=7)
+            ttk.Button(page, text="Применить", command=lambda k=key: self.update_setting(k)).grid(row=row, column=2, padx=4)
+            ttk.Button(page, text="Вернуть", command=lambda k=key: self.update_setting(k, True)).grid(row=row, column=3, padx=4)
+        section = ttk.Combobox(page, values=list(SECTIONS), state="readonly")
+        section.set("Все настройки")
+        section.grid(row=9, column=0, sticky="w", pady=9)
+        ttk.Button(page, text="Открыть на телефоне", command=lambda: self.open_settings(SECTIONS[section.get()])).grid(row=9, column=1, columnspan=3, sticky="w")
+
+    def make_preview(self, tabs):
+        page = ttk.Frame(tabs, padding=16)
+        tabs.add(page, text="До / После")
+        page.columnconfigure((0, 1), weight=1, uniform="preview")
+        page.rowconfigure(2, weight=1)
+        self.preview = {}
+        ttk.Label(page, text="Открой нужный экран на телефоне и сними его до и после изменения.").grid(row=0, columnspan=2, sticky="w", pady=(0, 8))
+        for column, label in enumerate(("До", "После")):
+            ttk.Button(page, text=f"Снять «{label}»", command=lambda name=label: self.capture(name)).grid(row=1, column=column, pady=(0, 5))
+            panel = ttk.Label(page, text="Нет снимка", anchor="center")
+            panel.grid(row=2, column=column, sticky="nsew", padx=5)
+            self.preview[label] = panel
+        page.bind("<Configure>", lambda _: self.resize_previews())
+
+    def capture(self, label):
+        def show(data):
+            try:
+                self.images[label] = tk.PhotoImage(data=base64.b64encode(data), format="png")
+            except tk.TclError:
+                self.note.set("Не удалось прочитать снимок с телефона.")
+                return
+            self.resize_previews()
+            self.note.set(f"Снимок «{label}» получен.")
+        self.task(self.phone.screenshot, show)
+
+    def clear_preview(self):
+        self.images.clear()
+        for panel in self.preview.values():
+            panel.configure(image="", text="Нет снимка")
+            panel.image = None
+
+    def resize_previews(self):
+        for label, image in self.images.items():
+            panel = self.preview[label]
+            scale = max(1, (image.width() - 1) // max(100, panel.winfo_width()) + 1,
+                        (image.height() - 1) // max(200, panel.winfo_height()) + 1)
+            panel.image = image.subsample(scale)
+            panel.configure(image=panel.image, text="")
+
+    def make_settings(self, tabs):
+        page = ttk.Frame(tabs, padding=23)
+        tabs.add(page, text="Turbo OS")
+        self.values = {}
+        ttk.Label(page, text="Строка состояния и рабочий стол",
+                  font=("Segoe UI", 15, "bold")).grid(row=0, column=0, columnspan=4, sticky="w")
+        for row, (key, (label, low, high)) in enumerate(CONTROLS.items(), 1):
+            value = tk.StringVar()
+            self.values[key] = value
+            ttk.Label(page, text=label).grid(row=row, column=0, sticky="w", pady=9)
+            if high == 1:
+                ttk.Checkbutton(page, variable=value, onvalue="1", offvalue="0").grid(row=row, column=1)
+            else:
+                ttk.Spinbox(page, from_=low, to=high, textvariable=value, width=8).grid(row=row, column=1, padx=14)
+            ttk.Button(page, text="Применить", command=lambda k=key: self.update_setting(k)).grid(row=row, column=2, padx=5)
+            ttk.Button(page, text="Вернуть", command=lambda k=key: self.update_setting(k, True)).grid(row=row, column=3, padx=5)
+        ttk.Button(page, text="Прочитать настройки", command=self.refresh_controls).grid(row=4, column=0, sticky="w", pady=14)
+        ttk.Button(page, text="Открыть стили значков", command=self.open_icons).grid(row=5, column=0, sticky="w", pady=4)
+        ttk.Label(page, text="Стили значков: Модификации TURBO → Иконки элементов.",
+                  justify="left", wraplength=670).grid(row=6, column=0, columnspan=4, sticky="w", pady=15)
+
+    def open_icons(self):
+        self.task(self.phone.open_turbo_icons, lambda _: self.note.set("Открыл «Иконки элементов». Выбери стиль на телефоне."))
+
+    def refresh_controls(self, silent=False):
+        def apply(values):
+            for key, value in values.items():
+                self.values[key].set("" if value == "null" else value)
+            if not silent:
+                self.note.set("Настройки прочитаны.")
+        self.task(self.phone.read_controls, apply)
+
+    def update_setting(self, key, restore=False):
+        turbo = key in CONTROLS
+        label, low, high = (CONTROLS if turbo else STANDARD)[key]
+        controls = self.values if turbo else self.standard_values
+        if restore and key not in self.before:
+            self.note.set("Для этой настройки ещё нет сохранённого значения.")
+            return
+        value = self.before[key] if restore else controls[key].get()
+        if not restore:
+            try:
+                number = float(value.replace(",", ".")) if high == 10 else int(value)
+                if not low <= number <= high:
+                    raise ValueError(value)
+                value = str(number)
+            except ValueError:
+                self.note.set(f"Для «{label}» допустимо число от {low} до {high}.")
+                return
+
+        def action():
+            previous = self.phone.shell("settings", "get", *key)
+            verified = self.phone.set_control(key, value)
+            if verified != value:
+                raise RuntimeError(f"Android вернул {verified} вместо {value}.")
+            return previous, verified
+
+        def done(result):
+            previous, verified = result
+            if restore:
+                self.before.pop(key, None)
+            else:
+                self.before.setdefault(key, previous)
+            controls[key].set("" if verified == "null" else verified)
+            self.note.set(f"«{label}» — {verified if verified != 'null' else 'по умолчанию'}.")
+
+        self.task(action, done)
+
+    def open_settings(self, screen):
+        self.task(lambda: self.phone.shell("am", "start", "-a", "android.settings." + screen),
+                  lambda _: self.note.set("Открыл настройки на телефоне."))
+
+    def make_storage(self, tabs):
+        page = ttk.Frame(tabs, padding=23)
+        tabs.add(page, text="Хранилище")
+        ttk.Button(page, text="Проверить свободное место", command=self.refresh_storage).pack(anchor="w")
+        self.volumes = ttk.Treeview(page, columns=("volume", "size", "used", "free", "pct"),
+                                    show="headings", height=4)
+        for column, title in zip(self.volumes["columns"], ("Раздел", "Всего", "Занято", "Свободно", "Занято, %")):
+            self.volumes.heading(column, text=title)
+            self.volumes.column(column, width=115)
+        self.volumes.pack(fill="x", pady=10)
+        ttk.Label(page, text="Внутренняя память и общие файлы могут занимать один и тот же раздел.").pack(anchor="w")
+        ttk.Button(page, text="Открыть управление хранилищем на телефоне",
+                   command=lambda: self.open_settings("INTERNAL_STORAGE_SETTINGS")).pack(anchor="w", pady=14)
+        row = ttk.Frame(page)
+        row.pack(anchor="w")
+        self.folder = ttk.Combobox(row, values=FOLDERS, state="readonly", width=16)
+        self.folder.current(0)
+        self.folder.pack(side="left")
+        ttk.Button(row, text="Скопировать папку на ПК", command=self.backup).pack(side="left", padx=10)
+
+    def refresh_storage(self):
+        def fill(volumes):
+            self.volumes.delete(*self.volumes.get_children())
+            for volume in volumes:
+                self.volumes.insert("", "end", values=volume)
+            self.note.set("Хранилище проверено.")
+        self.task(self.phone.storage, fill)
+
+    def backup(self):
+        if not self.phone.serial:
+            self.note.set("Сначала подключи телефон.")
+            return
+        destination = filedialog.askdirectory(title="Куда сохранить копию")
+        if destination:
+            folder = self.folder.get()
+            if self.task(lambda: self.phone.copy_folder(folder, destination),
+                         lambda path: self.note.set(f"Скопировано в {path}")):
+                self.note.set(f"Копирую {folder} на ПК. Оставь USB подключённым.")
+
+    def make_apps(self, tabs):
+        page = ttk.Frame(tabs, padding=23)
+        tabs.add(page, text="Приложения")
+        bar = ttk.Frame(page)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Обновить список", command=self.refresh_apps).pack(side="left")
+        self.filter = tk.StringVar()
+        self.filter.trace_add("write", lambda *_: self.show_apps())
+        ttk.Entry(bar, textvariable=self.filter, width=30).pack(side="left", padx=10)
+        ttk.Label(bar, text="Фильтр по пакету").pack(side="left")
+        listing = ttk.Frame(page)
+        listing.pack(fill="both", expand=True, pady=10)
+        self.apps_list = tk.Listbox(listing, exportselection=False, font=("Consolas", 11), height=10)
+        scroll = ttk.Scrollbar(listing, command=self.apps_list.yview)
+        self.apps_list.configure(yscrollcommand=scroll.set)
+        self.apps_list.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        actions = ttk.Frame(page)
+        actions.pack(fill="x")
+        ttk.Button(actions, text="Открыть «О приложении»", command=lambda: self.app_action("details")).pack(side="left")
+        ttk.Button(actions, text="Остановить", command=lambda: self.app_action("stop")).pack(side="left", padx=8)
+        ttk.Label(page, text="Кэш, файлы и удаление доступны в карточке приложения на телефоне.").pack(anchor="w", pady=12)
+
+    def refresh_apps(self):
+        def data(packages):
+            self.packages = packages
+            self.show_apps()
+            self.note.set(f"Найдено пользовательских приложений: {len(packages)}.")
+        self.task(self.phone.packages, data)
+
+    def show_apps(self):
+        query = self.filter.get().casefold()
+        self.apps_list.delete(0, tk.END)
+        for package in self.packages:
+            if query in package.casefold():
+                self.apps_list.insert(tk.END, package)
+
+    def app_action(self, action):
+        selection = self.apps_list.curselection()
+        if not selection:
+            self.note.set("Выбери приложение.")
+            return
+        package = self.apps_list.get(selection[0])
+        if action == "stop" and not messagebox.askyesno("Остановить приложение?", package):
+            return
+        self.task(lambda: self.phone.app_action(action, package),
+                  lambda _: self.note.set("Команда выполнена."))
+
+    def make_cpu(self, tabs):
+        page = ttk.Frame(tabs, padding=23)
+        tabs.add(page, text="CPU")
+        row = ttk.Frame(page)
+        row.pack(fill="x")
+        ttk.Label(row, text="Пакет").pack(side="left")
+        self.cpu_package = ttk.Combobox(row, width=34, postcommand=self.populate_cpu_packages)
+        self.cpu_package.pack(side="left", padx=8)
+        ttk.Button(row, text="Начать замер", command=self.start_cpu).pack(side="left")
+        ttk.Button(row, text="Стоп", command=self.stop_cpu).pack(side="left", padx=8)
+        self.cpu_summary = ttk.Label(page, text="Разницы счётчиков CPU по пакетам, шаг около 10 с.")
+        self.cpu_summary.pack(anchor="w", pady=10)
+        self.chart = tk.Canvas(page, background="#101d30", highlightthickness=0, height=280)
+        self.chart.pack(fill="both", expand=True)
+        self.chart.bind("<Configure>", lambda _: self.draw())
+        ttk.Label(page, text="График показывает секунды CPU за интервал. Очень короткие процессы между замерами могут быть пропущены.",
+                  wraplength=820).pack(anchor="w", pady=9)
+
+    def populate_cpu_packages(self):
+        self.cpu_package.configure(values=self.packages)
+
+    def start_cpu(self):
+        if self.recording or self.busy:
+            return
+        package = self.cpu_package.get().strip()
+        if not self.phone.serial or not PACKAGE.fullmatch(package):
+            self.note.set("Подключи телефон и введи имя пакета, например com.android.settings.")
+            return
+        self.recording = True
+        self.record_package = package
+        self.samples.clear()
+        self.previous = None
+        self.record_start = None
+        self.draw()
+        self.sample_cpu()
+
+    def stop_cpu(self):
+        self.recording = False
+        if self.sample_timer is not None:
+            self.window.after_cancel(self.sample_timer)
+            self.sample_timer = None
+        self.note.set("Замер CPU остановлен.")
+
+    def sample_cpu(self):
+        self.sample_timer = None
+        if not self.recording:
+            return
+        package = self.record_package
+
+        def measure():
+            processes = parse_processes(self.phone.shell("ps", "-A", "-o", "PID,UID,TIME,ARGS"))
+            return time.monotonic(), {key: sec for key, sec in processes.items()
+                                     if key[2] == package or key[2].startswith(package + ":")}
+
+        def sample(result):
+            if not self.recording:
+                return
+            now, current = result
+            if self.previous is not None:
+                used = sum(max(0, sec - self.previous[key]) for key, sec in current.items()
+                           if key in self.previous)
+                self.samples.append((now - self.record_start, used))
+            else:
+                self.record_start = now
+            self.previous = current
+            total = sum(value for _, value in self.samples)
+            self.cpu_summary.config(text=f"{package} · {total:.1f} с CPU · интервалов: {len(self.samples)}")
+            self.note.set("Замер CPU идёт.")
+            self.draw()
+
+        def failure():
+            self.recording = False
+
+        self.task(measure, sample, quiet=True, failure=failure)
+        self.sample_timer = self.window.after(10000, self.sample_cpu)
+
+    def draw(self):
+        chart = self.chart
+        chart.delete("all")
+        width, height = chart.winfo_width(), chart.winfo_height()
+        if width < 100 or height < 85:
+            return
+        left, top, right, bottom = 65, 24, width - 25, height - 38
+        duration = max(10, self.samples[-1][0] if self.samples else 10)
+        maximum = max(1, max((value for _, value in self.samples), default=0))
+        for index in range(5):
+            y = bottom - (bottom - top) * index / 4
+            chart.create_line(left, y, right, y, fill="#344861")
+            chart.create_text(left - 9, y, text=f"{maximum * index / 4:.1f}",
+                              anchor="e", fill="#c1d5ed")
+        chart.create_text(left, bottom + 16, text="0 с", anchor="w", fill="#c1d5ed")
+        chart.create_text(right, bottom + 16, text=f"{duration:.0f} с от старта", anchor="e", fill="#c1d5ed")
+        if not self.samples:
+            chart.create_text(width / 2, height / 2, text="График появится после двух замеров.", fill="#c1d5ed")
+            return
+        points = []
+        for elapsed, value in self.samples:
+            x = left + (right - left) * elapsed / duration
+            y = bottom - (bottom - top) * value / maximum
+            points.extend((x, y))
+        if len(points) > 2:
+            chart.create_line(*points, fill="#64d8cd", width=3)
+        x, y = points[-2:]
+        chart.create_oval(x-4, y-4, x+4, y+4, fill="#64d8cd", outline="")
+
+    def close(self):
+        if self.busy:
+            self.note.set("Дождись завершения текущей команды перед закрытием.")
+            return
+        self.recording = False
+
+        def restore():
+            serial = self.phone.usb_serial()
+            if serial:
+                self.phone.check_awake(serial, serial, closing=True)
+
+        if self.phone.adb and AWAKE_FILE.exists():
+            self.task(restore, lambda _: self.destroy())
+        else:
+            self.destroy()
+
+    def destroy(self):
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.window.destroy()
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    Console(root)
+    root.mainloop()

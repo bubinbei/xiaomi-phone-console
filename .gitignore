@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+platform-tools/
+*.apk
+*.png
+*.log
+.venv/
