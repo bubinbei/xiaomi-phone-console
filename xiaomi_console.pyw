@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from gallery import BG, GREEN, INK, MUTED, PAPER, Demo, Gallery, Workspace
 
 
 ROOT = Path(__file__).resolve().parent
@@ -30,6 +31,24 @@ STANDARD = {
     ("global", "window_animation_scale"): ("Анимация окон", 0, 10),
     ("global", "transition_animation_scale"): ("Переходы между окнами", 0, 10),
     ("global", "animator_duration_scale"): ("Длительность анимаций", 0, 10),
+}
+EXAMPLES = {
+    "screen_off_timeout": ("Тайм-аут экрана", "Что видно через 45 секунд без касаний.", "timeout",
+                           (("30000", "30 секунд"), ("120000", "2 минуты"))),
+    "screen_brightness_mode": ("Автояркость", "Ручной уровень или реакция на свет вокруг телефона.", "brightness",
+                               (("0", "Вручную"), ("1", "Автоматически"))),
+    "window_animation_scale": ("Открытие окон", "Щёлкни по изображению, чтобы увидеть открытие окна.", "window",
+                               (("0.0", "Без анимации"), ("2.0", "Масштаб 2×"))),
+    "transition_animation_scale": ("Переход между окнами", "Как новый экран появляется поверх предыдущего.", "transition",
+                                   (("0.0", "Мгновенно"), ("2.0", "Масштаб 2×"))),
+    "animator_duration_scale": ("Длительность движения", "Ускорение и замедление анимаций элементов.", "duration",
+                                (("0.5", "Быстрее · 0,5×"), ("2.0", "Медленнее · 2×"))),
+    "desktop_goose_enable": ("Гусь на рабочем столе", "Персонаж Turbo OS поверх рабочего стола.", "goose",
+                             (("0", "Без гуся"), ("1", "С гусем"))),
+    "custom_status_bar_height": ("Высота строки состояния", "Размер верхней полосы с часами и индикаторами.", "height",
+                                 (("99", "Компактная · 99"), ("123", "Высокая · 123"))),
+    "custom_status_bar_top": ("Отступ значков сверху", "Положение значков внутри строки состояния.", "inset",
+                              (("12", "Ближе к краю · 12"), ("30", "Ниже · 30"))),
 }
 SECTIONS = {
     "Экран": "DISPLAY_SETTINGS", "Звук": "SOUND_SETTINGS", "Wi-Fi": "WIFI_SETTINGS",
@@ -301,37 +320,58 @@ class Console:
         self.images = {}
         self.usb_seen = None
         self.auto_attempted = None
+        self.auto_awake = tk.BooleanVar()
+        self.values = {}
+        self.standard_values = {}
+        self.actual = {key: tk.StringVar(value="На телефоне · —") for key in (*STANDARD, *CONTROLS)}
 
-        window.title("Xiaomi 15 · Пульт Turbo OS")
-        window.geometry("990x740")
-        window.minsize(820, 620)
-        window.configure(bg="#182236")
+        window.title("Пульт Xiaomi · Галерея настроек")
+        window.geometry("1120x780")
+        window.minsize(880, 640)
+        window.configure(bg=BG)
         window.protocol("WM_DELETE_WINDOW", self.close)
         style = ttk.Style()
         style.theme_use("clam")
-        style.configure("TNotebook.Tab", padding=(17, 10), font=("Segoe UI", 10))
-        style.configure("TButton", padding=(10, 7))
-        style.configure("TLabel", font=("Segoe UI", 10))
+        style.configure("TButton", padding=(10, 7), background="#e6eee9", foreground=INK,
+                        bordercolor="#d1ddd6", lightcolor="#e6eee9", darkcolor="#e6eee9", relief="flat")
+        style.map("TButton", background=[("active", "#d8e9df")])
+        style.configure("Accent.TButton", background=GREEN, foreground=PAPER, bordercolor=GREEN,
+                        lightcolor=GREEN, darkcolor=GREEN)
+        style.map("Accent.TButton", background=[("active", "#0c5640")], foreground=[("active", PAPER)])
+        style.configure("TFrame", background=BG)
+        style.configure("TLabel", background=BG, foreground=INK, font=("Segoe UI", 10))
+        style.configure("TRadiobutton", background=PAPER, foreground=INK, font=("Segoe UI", 10, "bold"))
+        style.map("TRadiobutton", background=[("active", PAPER)])
+        style.configure("TCheckbutton", background=PAPER, foreground=INK)
         style.configure("Treeview", rowheight=27, font=("Segoe UI", 10))
 
-        header = tk.Frame(window, bg="#182236", padx=24, pady=16)
+        header = tk.Frame(window, bg=PAPER, padx=21, pady=12)
         header.pack(fill="x")
-        tk.Label(header, text="Пульт Xiaomi 15", bg="#182236", fg="white",
-                 font=("Segoe UI", 22, "bold")).pack(side="left")
-        ttk.Button(header, text="Подключиться", command=self.connect).pack(side="right")
+        tk.Label(header, text="Пульт Xiaomi", bg=PAPER, fg=INK,
+                 font=("Segoe UI", 19, "bold")).pack(side="left")
+        self.connection = tk.StringVar(value="USB не подключён")
+        tk.Label(header, textvariable=self.connection, bg=PAPER, fg=MUTED,
+                 font=("Segoe UI", 10), padx=16).pack(side="left")
+        ttk.Button(header, text="Подключиться", style="Accent.TButton", command=self.connect).pack(side="right")
         ttk.Button(header, text="Выбрать ADB", command=self.choose_adb).pack(side="right", padx=8)
-        self.note = tk.StringVar(value="Подключи Xiaomi по USB и разреши отладку на телефоне.")
-        tk.Label(window, textvariable=self.note, bg="#dbe8f6", fg="#172941", anchor="w", padx=24,
-                 pady=10, wraplength=950, justify="left").pack(fill="x")
+        self.note = tk.StringVar(value="Для применения настроек подключи телефон и разреши USB-отладку.")
+        tk.Label(window, textvariable=self.note, bg=PAPER, fg=MUTED, anchor="w", padx=22,
+                 pady=8, wraplength=820, justify="left").pack(side="bottom", fill="x")
 
-        tabs = ttk.Notebook(window)
-        tabs.pack(fill="both", expand=True, padx=18, pady=(13, 17))
-        self.make_general(tabs)
-        self.make_settings(tabs)
-        self.make_preview(tabs)
-        self.make_storage(tabs)
-        self.make_apps(tabs)
-        self.make_cpu(tabs)
+        workspace = Workspace(window)
+        workspace.pack(fill="both", expand=True)
+        self.make_gallery(workspace)
+        self.make_preview(workspace)
+        self.make_storage(workspace)
+        self.make_apps(workspace)
+        self.make_cpu(workspace)
+        workspace.title("НАСТРОЙКИ")
+        for label in ("Галерея", "Экран", "Анимации", "Turbo OS"):
+            workspace.link(label, "Галерея", lambda name=label: self.gallery.jump(name))
+        workspace.title("ИНСТРУМЕНТЫ")
+        for label in ("До / После", "Хранилище", "Приложения", "CPU"):
+            workspace.link(label, label)
+        workspace.buttons["Галерея"].invoke()
         self.window.after(1500, self.poll_usb)
 
     def task(self, action, callback, *, quiet=False, failure=None):
@@ -376,7 +416,13 @@ class Console:
         def action():
             device, build = self.phone.connect()
             standard = {key: self.phone.shell("settings", "get", *key) for key in STANDARD}
-            return device, build, standard
+            turbo = {}
+            if device == "dada":
+                try:
+                    turbo = self.phone.read_controls()
+                except RuntimeError:
+                    pass
+            return device, build, standard, turbo
 
         def connected(result):
             self.before.clear()
@@ -385,18 +431,23 @@ class Console:
             self.samples.clear()
             self.draw()
             self.clear_preview()
+            for value in self.actual.values():
+                value.set("На телефоне · —")
             for key, value in result[2].items():
                 self.standard_values[key].set(value)
-            for value in self.values.values():
-                value.set("")
+                self.actual[key].set(self.display_value(key, value))
+            for key, field in self.values.items():
+                value = result[3].get(key, "")
+                field.set("" if value == "null" else value)
+                if value:
+                    self.actual[key].set(self.display_value(key, value))
+            self.connection.set(f"USB · {result[0]}")
             self.note.set(f"Подключён {result[0]} · {result[1]}")
             if automatic or self.auto_awake.get():
                 self.auto_attempted = self.phone.serial
                 self.change_awake(True)
-            elif result[0] == "dada":
-                self.refresh_controls(silent=True)
 
-        self.task(action, connected)
+        self.task(action, connected, failure=lambda: self.connection.set("USB не подключён"))
 
     def poll_usb(self):
         previous = self.usb_seen
@@ -430,34 +481,58 @@ class Console:
             self.note.set(message)
         self.task(lambda: self.phone.keep_awake(start), done)
 
-    def make_general(self, tabs):
-        page = ttk.Frame(tabs, padding=23)
-        tabs.add(page, text="Android")
-        self.auto_awake = tk.BooleanVar()
-        self.standard_values = {}
-        ttk.Checkbutton(page, text="При подключении по USB запускать режим экрана на 60 минут",
-                        variable=self.auto_awake, command=self.toggle_auto_awake).grid(row=0, columnspan=4, sticky="w")
-        ttk.Button(page, text="Начать 60 минут", command=lambda: self.change_awake(True)).grid(row=1, column=0, sticky="w", pady=5)
-        ttk.Button(page, text="Остановить", command=lambda: self.change_awake(False)).grid(row=1, column=1, sticky="w")
-        ttk.Label(page, text="При USB-питании. Оставь пульт открытым для возврата настройки по таймеру.").grid(row=2, columnspan=4, sticky="w", pady=5)
-        for row, (key, (label, low, high)) in enumerate(STANDARD.items(), 3):
-            value = tk.StringVar()
-            self.standard_values[key] = value
-            ttk.Label(page, text=label).grid(row=row, column=0, sticky="w", pady=3)
-            if high == 1:
-                ttk.Checkbutton(page, variable=value, onvalue="1", offvalue="0").grid(row=row, column=1)
-            else:
-                ttk.Spinbox(page, from_=low, to=high, increment=0.5 if high == 10 else 15000,
-                            textvariable=value, width=9).grid(row=row, column=1, padx=7)
-            ttk.Button(page, text="Применить", command=lambda k=key: self.update_setting(k)).grid(row=row, column=2, padx=4)
-            ttk.Button(page, text="Вернуть", command=lambda k=key: self.update_setting(k, True)).grid(row=row, column=3, padx=4)
-        section = ttk.Combobox(page, values=list(SECTIONS), state="readonly")
+    def make_gallery(self, workspace):
+        gallery = self.gallery = Gallery(workspace.content)
+        workspace.add(gallery, text="Галерея")
+        tk.Label(gallery.feed, text="Галерея настроек", font=("Segoe UI", 28, "bold"),
+                 bg=BG, fg=INK, anchor="w").pack(fill="x")
+        tk.Label(gallery.feed, text="Иллюстрации и анимации работают без телефона. Нажми «Применить» для записи.",
+                 bg=BG, fg=MUTED, anchor="w", font=("Segoe UI", 10)).pack(fill="x", pady=(3, 5))
+        gallery.heading("Экран")
+        awake = gallery.panel("Не выключать экран при USB-питании", "Действует 60 минут. Оставь пульт открытым для возврата настройки.")
+        buttons = tk.Frame(awake, bg=PAPER)
+        buttons.pack(anchor="w")
+        ttk.Button(buttons, text="Начать 60 минут", style="Accent.TButton",
+                   command=lambda: self.change_awake(True)).pack(side="left", padx=(0, 7))
+        ttk.Button(buttons, text="Остановить", command=lambda: self.change_awake(False)).pack(side="left")
+        ttk.Checkbutton(buttons, text="При подключении по USB", variable=self.auto_awake,
+                        command=self.toggle_auto_awake).pack(side="left", padx=(13, 0))
+        sections = {"Экран": list(STANDARD)[:2], "Анимации": list(STANDARD)[2:], "Turbo OS": list(CONTROLS)}
+        for section, keys in sections.items():
+            if section != "Экран":
+                gallery.heading(section)
+            for key in keys:
+                title, detail, kind, options = EXAMPLES[key[1]]
+                value = tk.StringVar()
+                controls = self.values if key in CONTROLS else self.standard_values
+                controls[key] = value
+                gallery.setting(title, detail, kind, options, value, self.actual[key],
+                                lambda k=key: self.update_setting(k),
+                                lambda k=key: self.update_setting(k, True))
+
+        icons = gallery.panel("Значки строки состояния", "Схемы оформления батареи. Выбери доступный стиль в меню Turbo OS.")
+        examples = tk.Frame(icons, bg=PAPER)
+        examples.pack(fill="x", pady=(0, 8))
+        for variant in ("fill", "outline"):
+            Demo(examples, "battery", variant).pack(side="left", fill="x", expand=True, padx=3)
+        ttk.Button(icons, text="Открыть стили значков", command=self.open_icons).pack(anchor="w")
+
+        links = gallery.panel("Системные разделы Android", "Открываются на экране подключённого телефона.")
+        row = tk.Frame(links, bg=PAPER)
+        row.pack(anchor="w")
+        section = ttk.Combobox(row, values=list(SECTIONS), state="readonly")
         section.set("Все настройки")
-        section.grid(row=9, column=0, sticky="w", pady=9)
-        ttk.Button(page, text="Открыть на телефоне", command=lambda: self.open_settings(SECTIONS[section.get()])).grid(row=9, column=1, columnspan=3, sticky="w")
+        section.pack(side="left", padx=(0, 8))
+        ttk.Button(row, text="Открыть на телефоне", command=lambda: self.open_settings(SECTIONS[section.get()])).pack(side="left")
+
+    def display_value(self, key, value):
+        labels = dict(EXAMPLES[key[1]][-1])
+        if key[0] == "global" and key[1].endswith("_scale") and re.fullmatch(r"\d+(?:\.\d+)?", value):
+            value = str(float(value))
+        return f"На телефоне · {labels.get(value, value) if value != 'null' else 'по умолчанию'}"
 
     def make_preview(self, tabs):
-        page = ttk.Frame(tabs, padding=16)
+        page = ttk.Frame(tabs.content, padding=16)
         tabs.add(page, text="До / После")
         page.columnconfigure((0, 1), weight=1, uniform="preview")
         page.rowconfigure(2, weight=1)
@@ -495,37 +570,8 @@ class Console:
             panel.image = image.subsample(scale)
             panel.configure(image=panel.image, text="")
 
-    def make_settings(self, tabs):
-        page = ttk.Frame(tabs, padding=23)
-        tabs.add(page, text="Turbo OS")
-        self.values = {}
-        ttk.Label(page, text="Строка состояния и рабочий стол",
-                  font=("Segoe UI", 15, "bold")).grid(row=0, column=0, columnspan=4, sticky="w")
-        for row, (key, (label, low, high)) in enumerate(CONTROLS.items(), 1):
-            value = tk.StringVar()
-            self.values[key] = value
-            ttk.Label(page, text=label).grid(row=row, column=0, sticky="w", pady=9)
-            if high == 1:
-                ttk.Checkbutton(page, variable=value, onvalue="1", offvalue="0").grid(row=row, column=1)
-            else:
-                ttk.Spinbox(page, from_=low, to=high, textvariable=value, width=8).grid(row=row, column=1, padx=14)
-            ttk.Button(page, text="Применить", command=lambda k=key: self.update_setting(k)).grid(row=row, column=2, padx=5)
-            ttk.Button(page, text="Вернуть", command=lambda k=key: self.update_setting(k, True)).grid(row=row, column=3, padx=5)
-        ttk.Button(page, text="Прочитать настройки", command=self.refresh_controls).grid(row=4, column=0, sticky="w", pady=14)
-        ttk.Button(page, text="Открыть стили значков", command=self.open_icons).grid(row=5, column=0, sticky="w", pady=4)
-        ttk.Label(page, text="Стили значков: Модификации TURBO → Иконки элементов.",
-                  justify="left", wraplength=670).grid(row=6, column=0, columnspan=4, sticky="w", pady=15)
-
     def open_icons(self):
         self.task(self.phone.open_turbo_icons, lambda _: self.note.set("Открыл «Иконки элементов». Выбери стиль на телефоне."))
-
-    def refresh_controls(self, silent=False):
-        def apply(values):
-            for key, value in values.items():
-                self.values[key].set("" if value == "null" else value)
-            if not silent:
-                self.note.set("Настройки прочитаны.")
-        self.task(self.phone.read_controls, apply)
 
     def update_setting(self, key, restore=False):
         turbo = key in CONTROLS
@@ -559,6 +605,7 @@ class Console:
             else:
                 self.before.setdefault(key, previous)
             controls[key].set("" if verified == "null" else verified)
+            self.actual[key].set(self.display_value(key, verified))
             self.note.set(f"«{label}» — {verified if verified != 'null' else 'по умолчанию'}.")
 
         self.task(action, done)
@@ -568,7 +615,7 @@ class Console:
                   lambda _: self.note.set("Открыл настройки на телефоне."))
 
     def make_storage(self, tabs):
-        page = ttk.Frame(tabs, padding=23)
+        page = ttk.Frame(tabs.content, padding=23)
         tabs.add(page, text="Хранилище")
         ttk.Button(page, text="Проверить свободное место", command=self.refresh_storage).pack(anchor="w")
         self.volumes = ttk.Treeview(page, columns=("volume", "size", "used", "free", "pct"),
@@ -607,7 +654,7 @@ class Console:
                 self.note.set(f"Копирую {folder} на ПК. Оставь USB подключённым.")
 
     def make_apps(self, tabs):
-        page = ttk.Frame(tabs, padding=23)
+        page = ttk.Frame(tabs.content, padding=23)
         tabs.add(page, text="Приложения")
         bar = ttk.Frame(page)
         bar.pack(fill="x")
@@ -655,7 +702,7 @@ class Console:
                   lambda _: self.note.set("Команда выполнена."))
 
     def make_cpu(self, tabs):
-        page = ttk.Frame(tabs, padding=23)
+        page = ttk.Frame(tabs.content, padding=23)
         tabs.add(page, text="CPU")
         row = ttk.Frame(page)
         row.pack(fill="x")
