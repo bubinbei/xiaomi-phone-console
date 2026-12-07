@@ -7,20 +7,22 @@ from pathlib import Path
 from tkinter import ttk
 
 
-BG = "#f2f5f2"
-PAPER = "#ffffff"
-INK = "#152923"
-MUTED = "#516961"
-LINE = "#d9e3dd"
-GREEN = "#13694f"
-SELECT = "#d9eee2"
+BG = "#101116"
+PAPER = "#1c1e26"
+INK = "#f6f7ed"
+MUTED = "#b3b8c2"
+LINE = "#383c4b"
+GREEN = "#d6ff36"
+SELECT = "#292f21"
+PINK = "#ff4bb8"
+CYAN = "#58f1ea"
 MEDIA = Path(__file__).resolve().parent / "gallery_media"
 
 
 class Workspace(tk.Frame):
     def __init__(self, parent):
         super().__init__(parent, bg=BG)
-        self.rail = tk.Frame(self, bg="#e8efeb", width=224)
+        self.rail = tk.Frame(self, bg="#15171f", width=208, highlightbackground=LINE, highlightthickness=1)
         self.rail.pack(side="left", fill="y")
         self.rail.pack_propagate(False)
         self.content = tk.Frame(self, bg=BG)
@@ -41,7 +43,7 @@ class Workspace(tk.Frame):
             if self.selected in self.buttons:
                 self.buttons[self.selected].configure(bg=self.rail["bg"], fg=INK)
             self.selected = label
-            button.configure(bg="#bddfcf", fg="#103e31")
+            button.configure(bg=GREEN, fg="#14160f")
             for existing in self.pages.values():
                 existing.pack_forget()
             self.pages[page].pack(fill="both", expand=True)
@@ -50,7 +52,7 @@ class Workspace(tk.Frame):
 
         button = tk.Button(self.rail, text=label, command=show, anchor="w", relief="flat",
                            bg=self.rail["bg"], fg=INK, activebackground=SELECT,
-                           activeforeground=INK, font=("Segoe UI", 11), padx=13, pady=9,
+                           activeforeground=GREEN, font=("Segoe UI", 10, "bold"), padx=13, pady=7,
                            cursor="hand2", bd=0, highlightthickness=0)
         button.pack(fill="x", padx=10, pady=1)
         self.buttons[label] = button
@@ -170,7 +172,7 @@ class StatusHeight:
             section = tk.Frame(row, bg=PAPER)
             section.grid(row=0, column=column, sticky="nsew", padx=(0, 7) if column == 0 else (7, 0))
             tk.Label(section, text=title, bg=PAPER, fg=INK, font=("Segoe UI", 11, "bold")).pack(anchor="w")
-            canvas = tk.Canvas(section, width=220, height=179, bg="#edf4ee", bd=0,
+            canvas = tk.Canvas(section, width=220, height=179, bg=BG, bd=0,
                                highlightbackground=LINE, highlightthickness=1)
             canvas.pack(fill="x", pady=(5, 6))
             canvas.bind("<Configure>", self.schedule)
@@ -258,14 +260,14 @@ class StatusHeight:
         x, y = (width - shown_w) // 2, 9
         view.image = image
         view.create_image(x, y, image=image, anchor="nw")
-        view.create_rectangle(x, y, x + shown_w, y + image.height(), outline="#8aab9e")
-        view.create_line(x, y + bar, x + shown_w, y + bar, fill="#379b79", dash=(4, 3), width=2)
+        view.create_rectangle(x, y, x + shown_w, y + image.height(), outline=LINE)
+        view.create_line(x, y + bar, x + shown_w, y + bar, fill=CYAN, dash=(4, 3), width=2)
 
 
 class Demo(tk.Canvas):
     def __init__(self, parent, kind, number, source=None):
         super().__init__(parent, height=119, width=165, bd=0, highlightthickness=2,
-                         highlightbackground=LINE, bg="#edf4ee", cursor="hand2")
+                         highlightbackground=LINE, bg="#12161f", cursor="hand2")
         self.kind = kind
         self.value = number
         self.capture = tk.PhotoImage(file=source) if source else None
@@ -310,14 +312,14 @@ class Demo(tk.Canvas):
             height = 40
             top = 7 if self.value == "12" else 14
             x, y = center - 79, 24
-            self.create_rectangle(x, y, x + 158, 109, fill="#bcd6ca", outline="")
-            self.create_rectangle(x, y, x + 158, y + height, fill="#193e38", outline="")
-            self.create_text(x + 16, y + top + 5, text="09:41", fill=PAPER, anchor="w", font=("Segoe UI", 8, "bold"))
-            self.create_rectangle(x + 124, y + top + 2, x + 141, y + top + 9, fill="#bdedcb", outline="")
+            self.create_rectangle(x, y, x + 158, 109, fill="#272c3e", outline="")
+            self.create_rectangle(x, y, x + 158, y + height, fill="#171923", outline="")
+            self.create_text(x + 16, y + top + 5, text="09:41", fill=INK, anchor="w", font=("Segoe UI", 8, "bold"))
+            self.create_rectangle(x + 124, y + top + 2, x + 141, y + top + 9, fill=GREEN, outline="")
             for offset, size in enumerate((3, 5, 8)):
                 bar = x + 107 + 4 * offset
-                self.create_rectangle(bar, y + top + 9 - size, bar + 2, y + top + 9, fill=PAPER, outline="")
-            self.create_rectangle(x + 14, y + height + 12, x + 100, y + height + 17, fill="#80aa99", outline="")
+                self.create_rectangle(bar, y + top + 9 - size, bar + 2, y + top + 9, fill=INK, outline="")
+            self.create_rectangle(x + 14, y + height + 12, x + 100, y + height + 17, fill=CYAN, outline="")
         elif kind in ("window", "transition", "duration"):
             self.draw_motion(center, phase)
         elif kind == "battery":
@@ -327,8 +329,8 @@ class Demo(tk.Canvas):
 
     def draw_battery(self, center):
         x = center - 60
-        self.create_rectangle(x, 38, x + 120, 80, fill="#193e38", outline="")
-        self.create_text(x + 13, 58, text="09:41", fill=PAPER, anchor="w", font=("Segoe UI", 10, "bold"))
+        self.create_rectangle(x, 38, x + 120, 80, fill="#202b3e", outline="")
+        self.create_text(x + 13, 58, text="09:41", fill=INK, anchor="w", font=("Segoe UI", 10, "bold"))
         if self.value == "fill":
             self.create_rectangle(x + 69, 51, x + 106, 65, fill="#bdedcb", outline="")
             self.create_text(x + 87, 58, text="68", fill="#193e38", font=("Segoe UI", 7, "bold"))
@@ -339,7 +341,7 @@ class Demo(tk.Canvas):
 
     def draw_motion(self, center, phase):
         x, y = center - 77, 20
-        self.create_rectangle(x, y, x + 154, 101, fill="#b6cfc4", outline="")
+        self.create_rectangle(x, y, x + 154, 101, fill="#31304a", outline="")
         if self.kind == "transition":
             x += 94 * (1 - phase)
         elif self.kind == "window":
@@ -347,17 +349,17 @@ class Demo(tk.Canvas):
         width = 126 if self.kind != "duration" else 70 + 56 * phase
         self.create_rectangle(x + 13, y + 9, x + 13 + width, min(y + 72, 108), fill=PAPER, outline="")
         self.create_rectangle(x + 23, y + 20, x + 23 + min(width - 20, 52), y + 25, fill=GREEN, outline="")
-        self.create_rectangle(x + 23, y + 35, x + 13 + width - 10, y + 40, fill="#c4dcd0", outline="")
+        self.create_rectangle(x + 23, y + 35, x + 13 + width - 10, y + 40, fill=CYAN, outline="")
 
     def draw_screen(self, center):
         x = center - 36
-        brightness = "#a8d7bb" if self.value == "1" else "#457b69"
-        screen = "#102720" if self.kind == "timeout" and self.value == "30000" else brightness
-        self.create_rectangle(x, 9, x + 72, 110, fill="#193e38", outline="")
+        brightness = "#6253a1" if self.value == "1" else "#302746"
+        screen = "#080a10" if self.kind == "timeout" and self.value == "30000" else brightness
+        self.create_rectangle(x, 9, x + 72, 110, fill="#4c4567", outline="")
         self.create_rectangle(x + 4, 13, x + 68, 105, fill=screen, outline="")
         if self.kind == "timeout":
             if self.value != "30000":
-                self.create_text(x + 36, 57, text="00:45", fill=PAPER, font=("Segoe UI", 13, "bold"))
+                self.create_text(x + 36, 57, text="00:45", fill=INK, font=("Segoe UI", 13, "bold"))
         elif self.kind == "brightness":
             self.create_oval(x + 26, 34, x + 46, 54, fill="#f2d284", outline="")
             for dx, dy in ((0, -17), (0, 17), (-17, 0), (17, 0)):
@@ -365,11 +367,11 @@ class Demo(tk.Canvas):
             self.create_rectangle(x + 14, 77, x + 58, 83, fill="#dcefe1", outline="")
             self.create_rectangle(x + 14, 77, x + (48 if self.value == "1" else 34), 83, fill=GREEN, outline="")
         else:
-            for i, color in enumerate(("#f0ca7a", "#e8eee8", "#a8d7bb")):
+            for i, color in enumerate((PINK, CYAN, GREEN)):
                 left = x + 10 + i * 18
                 self.create_rectangle(left, 85, left + 14, 99, fill=color, outline="")
             if self.value == "1":
-                self.create_oval(x + 17, 52, x + 51, 72, fill=PAPER, outline="")
-                self.create_line(x + 42, 59, x + 47, 42, fill=PAPER, width=8)
-                self.create_oval(x + 44, 35, x + 55, 47, fill=PAPER, outline="")
+                self.create_oval(x + 17, 52, x + 51, 72, fill=INK, outline="")
+                self.create_line(x + 42, 59, x + 47, 42, fill=INK, width=8)
+                self.create_oval(x + 44, 35, x + 55, 47, fill=INK, outline="")
                 self.create_polygon(x + 53, 38, x + 62, 42, x + 53, 45, fill="#efb653")

@@ -8,11 +8,13 @@ import shutil
 import subprocess
 import time
 import tkinter as tk
+import uuid
+import webbrowser
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from gallery import BG, GREEN, INK, MUTED, PAPER, Demo, Gallery, Workspace
+from gallery import BG, CYAN, GREEN, INK, LINE, MUTED, PAPER, PINK, Demo, Gallery, Workspace
 
 
 ROOT = Path(__file__).resolve().parent
@@ -62,6 +64,19 @@ STATE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "XiaomiPhoneCo
 AWAKE_FILE = STATE_DIR / "screen-sessions.json"
 PACKAGE = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+\Z")
 FOLDERS = ("DCIM", "Pictures", "Movies", "Download", "Documents")
+PROJECTS = (
+    ("scrcpy", "Зеркалирование, управление и запись экрана · Apache-2.0", "https://github.com/Genymobile/scrcpy"),
+    ("Perfetto", "Запись системной трассы и её просмотр · Apache-2.0", "https://perfetto.dev/"),
+    ("ADB Vault", "Референс для работы с приложениями и файлами", "https://github.com/vaulthunt3r/ADB-Vault"),
+    ("Zenless Zone Zero", "Референс палитры и типографики", "https://zenless.hoyoverse.com/"),
+)
+PERFETTO_UI = "https://ui.perfetto.dev/"
+
+
+def find_scrcpy():
+    portable = sorted((STATE_DIR / "tools").glob("scrcpy-win64-v*/scrcpy.exe"), reverse=True)
+    candidates = (ROOT / "scrcpy" / "scrcpy.exe", *portable)
+    return next((str(path) for path in candidates if path.is_file()), shutil.which("scrcpy"))
 
 
 def cpu_seconds(value):
@@ -210,6 +225,26 @@ class Phone:
             raise RuntimeError("Android не вернул снимок экрана.")
         return data
 
+    def trace_cpu(self, seconds, destination):
+        if not self.serial or seconds not in (10, 20, 30):
+            raise RuntimeError("Подключи телефон и выбери длительность записи.")
+        remote = f"/data/misc/perfetto-traces/neon-{uuid.uuid4().hex}.perfetto-trace"
+        draft = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            self.shell("perfetto", "-o", remote, "-t", f"{seconds}s", "sched", "freq", "idle", "am",
+                       timeout=seconds + 30)
+            self.command("-s", self.serial, "pull", remote, str(draft), timeout=70)
+            if not draft.is_file() or not draft.stat().st_size:
+                raise RuntimeError("Телефон не вернул файл трассы.")
+            draft.replace(destination)
+            return destination
+        finally:
+            draft.unlink(missing_ok=True)
+            try:
+                self.shell("rm", "-f", remote, timeout=5)
+            except RuntimeError:
+                pass
+
     def status_height_snapshot(self, trial=None):
         value = self.read_controls()[HEIGHT_KEY]
         self.shell("am", "start", "-W", "-a", "android.settings.DISPLAY_SETTINGS")
@@ -325,6 +360,17 @@ class Phone:
         self.command("-s", self.serial, "pull", "/sdcard/" + name + "/.", str(dest), timeout=900)
         return dest
 
+    def files(self, folder):
+        if folder not in FOLDERS:
+            raise ValueError(folder)
+        entries = self.shell("ls", "-1Ap", "/sdcard/" + folder)
+        return [entry for entry in entries.splitlines() if entry and entry.isprintable()]
+
+    def copy_file(self, folder, name, destination):
+        if not self.serial or folder not in FOLDERS or not name or name in (".", "..") or "/" in name:
+            raise RuntimeError("Выбери файл из списка подключённого телефона.")
+        self.command("-s", self.serial, "pull", f"/sdcard/{folder}/{name}", destination, timeout=300)
+
 
 def bounds(node):
     return tuple(map(int, re.findall(r"\d+", node.get("bounds", ""))))
@@ -334,6 +380,8 @@ class Console:
     def __init__(self, window):
         self.window = window
         self.phone = Phone()
+        self.scrcpy = find_scrcpy()
+        self.screen_process = None
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.busy = False
         self.recording = False
@@ -351,33 +399,38 @@ class Console:
         self.standard_values = {}
         self.actual = {key: tk.StringVar(value="На телефоне · —") for key in (*STANDARD, *CONTROLS)}
 
-        window.title("Пульт Xiaomi · Галерея настроек")
+        window.title("NEON DADA · Пульт Android")
         window.geometry("1120x780")
         window.minsize(880, 640)
         window.configure(bg=BG)
         window.protocol("WM_DELETE_WINDOW", self.close)
         style = ttk.Style()
         style.theme_use("clam")
-        style.configure("TButton", padding=(10, 7), background="#e6eee9", foreground=INK,
-                        bordercolor="#d1ddd6", lightcolor="#e6eee9", darkcolor="#e6eee9", relief="flat")
-        style.map("TButton", background=[("active", "#d8e9df")])
-        style.configure("Accent.TButton", background=GREEN, foreground=PAPER, bordercolor=GREEN,
+        style.configure(".", background=PAPER, foreground=INK, bordercolor=LINE, lightcolor=PAPER, darkcolor=PAPER,
+                        fieldbackground="#12141c", selectbackground="#363352", selectforeground=INK,
+                        troughcolor=BG, insertcolor=INK, arrowcolor=INK)
+        style.configure("TButton", padding=(10, 7), background="#282b37", foreground=INK,
+                        bordercolor=LINE, lightcolor="#282b37", darkcolor="#282b37", relief="flat")
+        style.map("TButton", background=[("active", "#393b50")])
+        style.configure("Accent.TButton", background=GREEN, foreground=BG, bordercolor=GREEN,
                         lightcolor=GREEN, darkcolor=GREEN)
-        style.map("Accent.TButton", background=[("active", "#0c5640")], foreground=[("active", PAPER)])
+        style.map("Accent.TButton", background=[("active", "#ebff91")], foreground=[("active", BG)])
         style.configure("TFrame", background=BG)
         style.configure("TLabel", background=BG, foreground=INK, font=("Segoe UI", 10))
         style.configure("TRadiobutton", background=PAPER, foreground=INK, font=("Segoe UI", 10, "bold"))
         style.map("TRadiobutton", background=[("active", PAPER)])
         style.configure("TCheckbutton", background=PAPER, foreground=INK)
-        style.configure("Treeview", rowheight=27, font=("Segoe UI", 10))
+        style.map("TCheckbutton", background=[("active", PAPER)])
+        style.map("TCombobox", fieldbackground=[("readonly", "#12141c")], foreground=[("readonly", INK)])
+        style.configure("Treeview", rowheight=27, font=("Segoe UI", 10), background=PAPER, fieldbackground=PAPER)
 
         header = tk.Frame(window, bg=PAPER, padx=21, pady=12)
         header.pack(fill="x")
-        tk.Label(header, text="Пульт Xiaomi", bg=PAPER, fg=INK,
-                 font=("Segoe UI", 19, "bold")).pack(side="left")
+        tk.Label(header, text="NEON DADA", bg=GREEN, fg=BG, padx=9, pady=3,
+                 font=("Segoe UI Black", 16, "bold italic")).pack(side="left")
         self.connection = tk.StringVar(value="USB не подключён")
-        tk.Label(header, textvariable=self.connection, bg=PAPER, fg=MUTED,
-                 font=("Segoe UI", 10), padx=16).pack(side="left")
+        tk.Label(header, textvariable=self.connection, bg=PAPER, fg=CYAN,
+                 font=("Consolas", 10, "bold"), padx=16).pack(side="left")
         ttk.Button(header, text="Подключиться", style="Accent.TButton", command=self.connect).pack(side="right")
         ttk.Button(header, text="Выбрать ADB", command=self.choose_adb).pack(side="right", padx=8)
         self.note = tk.StringVar(value="Для применения настроек подключи телефон и разреши USB-отладку.")
@@ -391,11 +444,13 @@ class Console:
         self.make_storage(workspace)
         self.make_apps(workspace)
         self.make_cpu(workspace)
+        self.make_screen_tools(workspace)
+        self.make_credits(workspace)
         workspace.title("НАСТРОЙКИ")
         for label in ("Галерея", "Экран", "Анимации", "Turbo OS"):
             workspace.link(label, "Галерея", lambda name=label: self.gallery.jump(name))
         workspace.title("ИНСТРУМЕНТЫ")
-        for label in ("До / После", "Хранилище", "Приложения", "CPU"):
+        for label in ("Живой экран", "До / После", "Хранилище", "Приложения", "CPU", "О проекте"):
             workspace.link(label, label)
         workspace.buttons["Галерея"].invoke()
         self.window.after(1500, self.poll_usb)
@@ -454,6 +509,8 @@ class Console:
             self.before.clear()
             self.packages.clear()
             self.apps_list.delete(0, tk.END)
+            self.file_list.delete(0, tk.END)
+            self.listed_folder = None
             self.samples.clear()
             self.draw()
             self.clear_preview()
@@ -510,10 +567,25 @@ class Console:
     def make_gallery(self, workspace):
         gallery = self.gallery = Gallery(workspace.content)
         workspace.add(gallery, text="Галерея")
-        tk.Label(gallery.feed, text="Галерея настроек", font=("Segoe UI", 28, "bold"),
-                 bg=BG, fg=INK, anchor="w").pack(fill="x")
-        tk.Label(gallery.feed, text="Иллюстрации и анимации работают без телефона. Нажми «Применить» для записи.",
-                 bg=BG, fg=MUTED, anchor="w", font=("Segoe UI", 10)).pack(fill="x", pady=(3, 5))
+        hero = tk.Canvas(gallery.feed, height=116, bg="#191c28", highlightthickness=0)
+        hero.pack(fill="x", pady=(0, 7))
+
+        def draw_hero(event):
+            width = event.width
+            hero.delete("all")
+            hero.create_polygon(width - 248, 116, width - 113, 0, width, 0, width, 116,
+                                fill="#332553", outline="")
+            for x in range(width - 152, width + 120, 27):
+                hero.create_line(x - 110, 116, x + 24, 0, fill="#574273", width=2)
+            hero.create_polygon(width - 164, 116, width - 31, 0, width - 13, 0, width - 146, 116,
+                                fill=PINK, outline="")
+            hero.create_rectangle(0, 0, 5, 116, fill=GREEN, outline="")
+            hero.create_text(23, 40, text="Галерея настроек", anchor="w", fill=INK,
+                             font=("Segoe UI Black", 24, "bold italic"))
+            hero.create_text(25, 82, text="Выбери вариант и сравни его с текущим.", anchor="w",
+                             fill=CYAN, font=("Segoe UI", 10, "bold"))
+
+        hero.bind("<Configure>", draw_hero)
         gallery.heading("Экран")
         awake = gallery.panel("Не выключать экран при USB-питании", "Действует 60 минут. Оставь пульт открытым для возврата настройки.")
         buttons = tk.Frame(awake, bg=PAPER)
@@ -608,6 +680,106 @@ class Console:
 
         self.task(lambda: self.phone.status_height_snapshot(selected), loaded)
 
+    def make_screen_tools(self, workspace):
+        page = ttk.Frame(workspace.content, padding=23)
+        workspace.add(page, text="Живой экран")
+        self.page_title(page, "Живой экран", "Управляй телефоном мышью или запиши видео через scrcpy.")
+        preview = tk.Canvas(page, height=222, bg="#171a29", highlightthickness=1, highlightbackground=LINE)
+        preview.pack(fill="x", pady=(6, 18))
+
+        def draw(event):
+            w = event.width
+            preview.delete("all")
+            for x in range(0, w + 230, 29):
+                preview.create_line(x, 0, x - 220, 222, fill="#292d45")
+            x = w // 2
+            preview.create_polygon(x - 126, 177, x - 29, 34, x + 120, 34, x + 23, 177,
+                                   fill="#2a1e45", outline="#533675", width=2)
+            preview.create_polygon(x - 72, 179, x + 30, 37, x + 50, 37, x - 52, 179,
+                                   fill=PINK, outline="")
+            preview.create_rectangle(x - 46, 34, x + 45, 190, fill=BG, outline=CYAN, width=2)
+            preview.create_rectangle(x - 32, 57, x + 31, 166, fill="#202b3e", outline="")
+            preview.create_line(x - 44, 113, x - 15, 113, x - 5, 95, x + 10, 136,
+                                x + 23, 113, x + 64, 113, fill=GREEN, width=3)
+
+        preview.bind("<Configure>", draw)
+        actions = ttk.Frame(page)
+        actions.pack(fill="x")
+        ttk.Button(actions, text="Открыть экран", style="Accent.TButton", command=self.open_scrcpy).pack(side="left")
+        ttk.Button(actions, text="Записать MP4", command=lambda: self.open_scrcpy(True)).pack(side="left", padx=8)
+        ttk.Button(actions, text="Выбрать scrcpy.exe", command=self.choose_scrcpy).pack(side="left")
+        ttk.Button(actions, text="Скачать scrcpy", command=lambda: webbrowser.open(PROJECTS[0][2] + "/releases/latest")).pack(side="left", padx=8)
+        self.scrcpy_status = tk.StringVar(value=self.scrcpy_label())
+        ttk.Label(page, textvariable=self.scrcpy_status, foreground=CYAN, wraplength=670).pack(anchor="w", pady=12)
+        ttk.Label(page, text="Для завершения записи закрой окно scrcpy.").pack(anchor="w")
+
+    def page_title(self, page, title, detail):
+        ttk.Label(page, text=title, font=("Segoe UI Black", 23, "bold italic"), foreground=GREEN).pack(anchor="w")
+        ttk.Label(page, text=detail, foreground=MUTED, wraplength=680).pack(anchor="w", pady=(3, 10))
+
+    def make_credits(self, workspace):
+        gallery = Gallery(workspace.content)
+        workspace.add(gallery, text="О проекте")
+        self.page_title(gallery.feed, "О проекте", "Пульт Android с галереей настроек Xiaomi и Turbo OS.")
+        for title, detail, url in PROJECTS:
+            card = gallery.panel(title, detail)
+            ttk.Button(card, text="Открыть проект ↗", command=lambda link=url: webbrowser.open(link)).pack(anchor="w")
+        source = gallery.panel("NEON DADA", "Исходный код и релизы · MIT")
+        ttk.Button(source, text="Репозиторий ↗", command=lambda: webbrowser.open(
+            "https://github.com/bubinbei/xiaomi-phone-console")).pack(anchor="w")
+
+    def scrcpy_label(self):
+        return "scrcpy готов к запуску" if self.scrcpy else "Укажи scrcpy.exe из официального релиза."
+
+    def choose_scrcpy(self):
+        selected = filedialog.askopenfilename(title="Выбери scrcpy.exe", filetypes=[("scrcpy", "scrcpy.exe")])
+        if selected:
+            self.scrcpy = selected
+            self.scrcpy_status.set(self.scrcpy_label())
+
+    def open_scrcpy(self, record=False):
+        if self.screen_process and self.screen_process.poll() is None:
+            self.note.set("Окно scrcpy уже открыто. Закрой его, чтобы запустить новый сеанс.")
+            return
+        if not self.scrcpy or not self.phone.adb:
+            self.note.set("Укажи scrcpy.exe и adb.exe.")
+            return
+        target = None
+        if record:
+            target = filedialog.asksaveasfilename(title="Записать экран", defaultextension=".mp4",
+                                                filetypes=[("MP4 video", "*.mp4")])
+            if not target:
+                return
+
+        def start():
+            serial = self.phone.usb_serial()
+            if not serial:
+                raise RuntimeError("Подключи и авторизуй один телефон по USB.")
+            args = [self.scrcpy, "-s", serial, "--no-audio", "--no-clipboard-autosync", "--window-title=NEON DADA · Android"]
+            if target:
+                args.extend(("--record", target))
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            log = STATE_DIR / "scrcpy.log"
+            with log.open("wb") as stream:
+                process = subprocess.Popen(args, env=dict(os.environ, ADB=self.phone.adb),
+                                           stdout=stream, stderr=subprocess.STDOUT,
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return process, log
+
+        def opened(result):
+            self.screen_process, log = result
+            self.note.set("scrcpy запускается.")
+            self.window.after(800, lambda: self.check_scrcpy(log, target))
+
+        self.task(start, opened)
+
+    def check_scrcpy(self, log, target):
+        if self.screen_process.poll() is None:
+            self.note.set("Идёт запись экрана." if target else "Окно scrcpy открыто.")
+        else:
+            details = log.read_text(encoding="utf-8", errors="replace").splitlines()
+            self.note.set(next((line for line in reversed(details) if "ERROR:" in line), "scrcpy завершился."))
+
     def make_preview(self, tabs):
         page = ttk.Frame(tabs.content, padding=16)
         tabs.add(page, text="До / После")
@@ -696,6 +868,7 @@ class Console:
     def make_storage(self, tabs):
         page = ttk.Frame(tabs.content, padding=23)
         tabs.add(page, text="Хранилище")
+        self.page_title(page, "Хранилище", "Свободное место, общие папки и копирование файлов на ПК.")
         ttk.Button(page, text="Проверить свободное место", command=self.refresh_storage).pack(anchor="w")
         self.volumes = ttk.Treeview(page, columns=("volume", "size", "used", "free", "pct"),
                                     show="headings", height=4)
@@ -712,6 +885,38 @@ class Console:
         self.folder.current(0)
         self.folder.pack(side="left")
         ttk.Button(row, text="Скопировать папку на ПК", command=self.backup).pack(side="left", padx=10)
+        ttk.Button(row, text="Показать файлы", command=self.refresh_files).pack(side="left")
+        self.file_list = tk.Listbox(page, exportselection=False, height=5, bg=PAPER, fg=INK,
+                                    selectbackground="#463765", highlightbackground=LINE, relief="flat")
+        self.file_list.pack(fill="both", expand=True, pady=(9, 6))
+        ttk.Button(page, text="Скопировать выбранный файл", command=self.download_file).pack(anchor="w")
+        self.listed_folder = None
+
+    def refresh_files(self):
+        folder = self.folder.get()
+
+        def display(entries):
+            self.file_list.delete(0, tk.END)
+            if entries:
+                self.file_list.insert(tk.END, *entries)
+            self.listed_folder = folder
+            self.note.set(f"{folder} · объектов: {len(entries)}")
+
+        self.task(lambda: self.phone.files(folder), display)
+
+    def download_file(self):
+        chosen = self.file_list.curselection()
+        if not chosen or self.folder.get() != self.listed_folder:
+            self.note.set("Открой список для выбранной папки и выдели файл.")
+            return
+        name = self.file_list.get(chosen[0])
+        if name.endswith("/"):
+            self.note.set("Для копирования папки используй кнопку над списком.")
+            return
+        path = filedialog.asksaveasfilename(title="Скопировать файл на ПК", initialfile=re.sub(r'[<>:"/\\|?*]', "_", name))
+        if path:
+            folder = self.listed_folder
+            self.task(lambda: self.phone.copy_file(folder, name, path), lambda _: self.note.set(f"Скопировано в {path}"))
 
     def refresh_storage(self):
         def fill(volumes):
@@ -735,6 +940,7 @@ class Console:
     def make_apps(self, tabs):
         page = ttk.Frame(tabs.content, padding=23)
         tabs.add(page, text="Приложения")
+        self.page_title(page, "Приложения", "Найди пакет и открой системную карточку на телефоне.")
         bar = ttk.Frame(page)
         bar.pack(fill="x")
         ttk.Button(bar, text="Обновить список", command=self.refresh_apps).pack(side="left")
@@ -744,7 +950,8 @@ class Console:
         ttk.Label(bar, text="Фильтр по пакету").pack(side="left")
         listing = ttk.Frame(page)
         listing.pack(fill="both", expand=True, pady=10)
-        self.apps_list = tk.Listbox(listing, exportselection=False, font=("Consolas", 11), height=10)
+        self.apps_list = tk.Listbox(listing, exportselection=False, font=("Consolas", 11), height=10,
+                                    bg=PAPER, fg=INK, selectbackground="#463765", highlightbackground=LINE, relief="flat")
         scroll = ttk.Scrollbar(listing, command=self.apps_list.yview)
         self.apps_list.configure(yscrollcommand=scroll.set)
         self.apps_list.pack(side="left", fill="both", expand=True)
@@ -783,6 +990,7 @@ class Console:
     def make_cpu(self, tabs):
         page = ttk.Frame(tabs.content, padding=23)
         tabs.add(page, text="CPU")
+        self.page_title(page, "Монитор CPU", "Замеры выбранного пакета и системная трассировка Perfetto.")
         row = ttk.Frame(page)
         row.pack(fill="x")
         ttk.Label(row, text="Пакет").pack(side="left")
@@ -792,11 +1000,32 @@ class Console:
         ttk.Button(row, text="Стоп", command=self.stop_cpu).pack(side="left", padx=8)
         self.cpu_summary = ttk.Label(page, text="Разницы счётчиков CPU по пакетам, шаг около 10 с.")
         self.cpu_summary.pack(anchor="w", pady=10)
-        self.chart = tk.Canvas(page, background="#101d30", highlightthickness=0, height=280)
+        self.chart = tk.Canvas(page, background="#131624", highlightthickness=1, highlightbackground=LINE, height=250)
         self.chart.pack(fill="both", expand=True)
         self.chart.bind("<Configure>", lambda _: self.draw())
         ttk.Label(page, text="График показывает секунды CPU за интервал. Очень короткие процессы между замерами могут быть пропущены.",
                   wraplength=820).pack(anchor="w", pady=9)
+        trace = ttk.Frame(page)
+        trace.pack(fill="x", pady=(4, 0))
+        self.trace_seconds = ttk.Combobox(trace, values=(10, 20, 30), state="readonly", width=4)
+        self.trace_seconds.set("10")
+        self.trace_seconds.pack(side="left")
+        ttk.Label(trace, text="с").pack(side="left", padx=(4, 8))
+        ttk.Button(trace, text="Записать трассу", style="Accent.TButton", command=self.record_trace).pack(side="left")
+        ttk.Button(trace, text="Открыть Perfetto ↗", command=lambda: webbrowser.open(PERFETTO_UI)).pack(side="left", padx=8)
+
+    def record_trace(self):
+        if not self.phone.serial:
+            self.note.set("Сначала подключи телефон.")
+            return
+        destination = filedialog.asksaveasfilename(title="Сохранить трассу Perfetto", defaultextension=".perfetto-trace",
+                                                  filetypes=[("Perfetto trace", "*.perfetto-trace")],
+                                                  initialfile=time.strftime("neon-cpu-%Y%m%d-%H%M%S.perfetto-trace"))
+        if destination:
+            seconds = int(self.trace_seconds.get())
+            if self.task(lambda: self.phone.trace_cpu(seconds, Path(destination)),
+                         lambda path: self.note.set(f"Трасса сохранена: {path}. Открой её в Perfetto.")):
+                self.note.set(f"Записываю системную трассу · {seconds} с.")
 
     def populate_cpu_packages(self):
         self.cpu_package.configure(values=self.packages)
@@ -867,7 +1096,7 @@ class Console:
         maximum = max(1, max((value for _, value in self.samples), default=0))
         for index in range(5):
             y = bottom - (bottom - top) * index / 4
-            chart.create_line(left, y, right, y, fill="#344861")
+            chart.create_line(left, y, right, y, fill=LINE)
             chart.create_text(left - 9, y, text=f"{maximum * index / 4:.1f}",
                               anchor="e", fill="#c1d5ed")
         chart.create_text(left, bottom + 16, text="0 с", anchor="w", fill="#c1d5ed")
@@ -881,9 +1110,9 @@ class Console:
             y = bottom - (bottom - top) * value / maximum
             points.extend((x, y))
         if len(points) > 2:
-            chart.create_line(*points, fill="#64d8cd", width=3)
+            chart.create_line(*points, fill=CYAN, width=3)
         x, y = points[-2:]
-        chart.create_oval(x-4, y-4, x+4, y+4, fill="#64d8cd", outline="")
+        chart.create_oval(x-4, y-4, x+4, y+4, fill=GREEN, outline="")
 
     def close(self):
         if self.busy:

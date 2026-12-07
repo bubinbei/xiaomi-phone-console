@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 platform-tools/
+scrcpy/
 *.apk
 *.png
 !gallery_media/*.png
