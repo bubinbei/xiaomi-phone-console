@@ -1,0 +1,34 @@
+:root { color-scheme: dark; font-family: "Segoe UI", system-ui, sans-serif; --background: #101116; --panel: #1c1e26; --text: #f6f7ed; --muted: #b3b8c2; --line: #383c4b; --accent: #d6ff36; --hover: #292f21; --pink: #ff4bb8; --cyan: #58f1ea; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); color: var(--text); }
+.top, footer { padding: .8rem 1.2rem; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 1rem; }
+.top { position: sticky; top: 0; z-index: 1; }
+.wordmark, h1 { font-weight: 900; font-style: italic; }
+.wordmark { padding: .3rem .6rem; color: var(--background); background: var(--accent); text-decoration: none; font-size: 1.3rem; }
+.connection { color: var(--cyan); font-family: ui-monospace, monospace; }
+.workspace { display: grid; grid-template-columns: minmax(10rem, 14rem) minmax(0, 1fr); min-height: calc(100dvh - 7rem); }
+nav { background: var(--panel); border-right: 1px solid var(--line); padding: 1rem .7rem; }
+nav a { display: block; color: var(--text); padding: .65rem .8rem; text-decoration: none; }
+nav a:hover, nav a:focus-visible { background: var(--hover); color: var(--accent); }
+main { max-width: 76rem; width: 100%; padding: 1.5rem; }
+.hero { background: linear-gradient(128deg, var(--panel) 76%, var(--pink) 76% 79%, #372351 79%); border-left: 5px solid var(--accent); padding: 1.1rem 1.5rem; margin-bottom: 1rem; }
+.hero p { color: var(--cyan); margin: .45rem 0 0; }
+h1 { margin: 0; font-size: clamp(1.7rem, 4vw, 2.7rem); }
+h2 { scroll-margin-top: 5rem; }
+h3, p { margin: 0; }
+article { background: var(--panel); border: 1px solid var(--line); padding: 1rem; margin: .65rem 0; }
+article p { color: var(--muted); margin: .35rem 0 .75rem; }
+.search, .controls { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
+.controls output { margin-right: auto; color: var(--muted); }
+input, select, button { font: inherit; color: var(--text); border: 1px solid var(--line); background: var(--background); padding: .45rem .6rem; }
+.search input { width: min(100%, 22rem); }
+button { cursor: pointer; }
+button[data-action="apply"] { background: var(--accent); color: var(--background); font-weight: 700; }
+:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+footer { position: sticky; bottom: 0; z-index: 1; color: var(--muted); }
+@media (max-width: 650px) {
+  .workspace { grid-template-columns: 1fr; }
+  nav { display: flex; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); }
+  main { padding: 1rem; }
+  .controls output { flex-basis: 100%; }
+}

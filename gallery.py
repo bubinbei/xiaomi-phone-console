@@ -1,5 +1,7 @@
 """Tk interface for browsing and previewing phone settings."""
 
+import json
+import re
 import time
 import tkinter as tk
 from base64 import b64encode
@@ -7,16 +9,26 @@ from pathlib import Path
 from tkinter import ttk
 
 
-BG = "#101116"
-PAPER = "#1c1e26"
-INK = "#f6f7ed"
-MUTED = "#b3b8c2"
-LINE = "#383c4b"
-GREEN = "#d6ff36"
-SELECT = "#292f21"
-PINK = "#ff4bb8"
-CYAN = "#58f1ea"
-MEDIA = Path(__file__).resolve().parent / "gallery_media"
+ROOT = Path(__file__).resolve().parent
+MEDIA = ROOT / "gallery_media"
+
+
+def load_palette():
+    defaults = {"background": "#101116", "panel": "#1c1e26", "text": "#f6f7ed", "muted": "#b3b8c2",
+                "line": "#383c4b", "accent": "#d6ff36", "hover": "#292f21", "pink": "#ff4bb8", "cyan": "#58f1ea"}
+    try:
+        candidate = json.loads((ROOT / "designer" / "theme.json").read_text(encoding="utf-8-sig"))
+        if isinstance(candidate, dict):
+            for name in defaults.keys() & candidate.keys():
+                value = candidate[name]
+                if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+                    defaults[name] = value
+    except (OSError, ValueError):
+        pass
+    return tuple(defaults.values())
+
+
+BG, PAPER, INK, MUTED, LINE, GREEN, SELECT, PINK, CYAN = load_palette()
 
 
 class Workspace(tk.Frame):
@@ -105,6 +117,31 @@ class Gallery(tk.Frame):
     def status_height(self, value, actual, refresh, trial, apply, undo, limits):
         card = self.panel("Высота строки состояния", "Пунктир отмечает нижний край строки. Ниже видна часть системных настроек.")
         return StatusHeight(card, value, actual, refresh, trial, apply, undo, limits)
+
+    def compact_setting(self, setting, value, actual, apply, undo):
+        card = self.panel(setting.title, setting.detail)
+        row = tk.Frame(card, bg=PAPER)
+        row.pack(fill="x")
+        tk.Label(row, textvariable=actual, bg=PAPER, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
+        ttk.Button(row, text="Вернуть", command=undo).pack(side="right", padx=(6, 0))
+        ttk.Button(row, text="Применить", style="Accent.TButton", command=apply).pack(side="right")
+        if setting.options:
+            pairs = dict(setting.options)
+            choices = {label: raw for raw, label in setting.options}
+            control = ttk.Combobox(row, values=list(choices), state="readonly", width=13)
+
+            def sync(*_):
+                raw = value.get()
+                if setting.decimal and re.fullmatch(r"\d+(?:\.\d+)?", raw):
+                    raw = str(float(raw))
+                control.set(pairs.get(raw, ""))
+
+            value.trace_add("write", sync)
+            control.bind("<<ComboboxSelected>>", lambda _: value.set(choices[control.get()]))
+        else:
+            control = ttk.Entry(row, textvariable=value, width=9)
+            control.bind("<Return>", lambda _: apply())
+        control.pack(side="right", padx=8)
 
     def setting(self, title, detail, kind, options, value, actual, apply, undo, capture):
         captures = [MEDIA / f"{kind}-{number}.png" for number, _ in options]

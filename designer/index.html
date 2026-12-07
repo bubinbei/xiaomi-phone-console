@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NEON DADA — прототип интерфейса</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <a class="wordmark" href="#main">NEON DADA</a>
+    <span class="connection">Прототип · демонстрационные данные</span>
+  </header>
+  <div class="workspace">
+    <nav id="navigation" aria-label="Разделы каталога"></nav>
+    <main id="main">
+      <header class="hero">
+        <h1>Галерея настроек</h1>
+        <p>Проверь, как выглядят выбор, применение и возврат настройки.</p>
+      </header>
+      <label class="search">Поиск настройки <input id="filter" type="search" placeholder="Например, яркость"></label>
+      <div id="settings" aria-label="Каталог настроек"></div>
+    </main>
+  </div>
+  <footer id="status" role="status">Действия в прототипе меняют только данные на этой странице.</footer>
+  <script type="module" src="prototype.js"></script>
+</body>
+</html>

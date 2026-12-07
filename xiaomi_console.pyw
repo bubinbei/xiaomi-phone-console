@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from gallery import BG, CYAN, GREEN, INK, LINE, MUTED, PAPER, PINK, Demo, Gallery, Workspace
+from settings_catalog import EXTRA
 
 
 ROOT = Path(__file__).resolve().parent
@@ -56,6 +57,12 @@ SECTIONS = {
     "Экран": "DISPLAY_SETTINGS", "Звук": "SOUND_SETTINGS", "Wi-Fi": "WIFI_SETTINGS",
     "Bluetooth": "BLUETOOTH_SETTINGS", "Батарея": "BATTERY_SAVER_SETTINGS",
     "Уведомления": "NOTIFICATION_SETTINGS", "Приложения": "APPLICATION_SETTINGS",
+    "Специальные возможности": "ACCESSIBILITY_SETTINGS", "Дата и время": "DATE_SETTINGS",
+    "Языки": "LOCALE_SETTINGS", "Клавиатура и способы ввода": "INPUT_METHOD_SETTINGS",
+    "Хранилище": "INTERNAL_STORAGE_SETTINGS", "Передача данных": "DATA_USAGE_SETTINGS",
+    "Точка доступа": "TETHER_SETTINGS", "NFC": "NFC_SETTINGS", "VPN": "VPN_SETTINGS",
+    "Геолокация": "LOCATION_SOURCE_SETTINGS", "Режим «Не беспокоить»": "ZEN_MODE_SETTINGS",
+    "О телефоне": "DEVICE_INFO_SETTINGS", "Для разработчиков": "APPLICATION_DEVELOPMENT_SETTINGS",
     "Все настройки": "SETTINGS",
 }
 AWAKE_KEY = ("global", "stay_on_while_plugged_in")
@@ -284,12 +291,12 @@ class Phone:
     def set_control(self, key, value):
         if key in CONTROLS:
             self.read_controls()
-        elif key not in STANDARD:
+        elif key not in STANDARD and key not in EXTRA:
             raise ValueError(key)
         if value == "null":
             self.shell("settings", "delete", *key)
         else:
-            if not re.fullmatch(r"\d+(?:\.\d+)?", value):
+            if not re.fullmatch(r"-?\d+(?:\.\d+)?", value):
                 raise ValueError(value)
             self.shell("settings", "put", *key, value)
         return self.shell("settings", "get", *key)
@@ -397,7 +404,8 @@ class Console:
         self.auto_awake = tk.BooleanVar()
         self.values = {}
         self.standard_values = {}
-        self.actual = {key: tk.StringVar(value="На телефоне · —") for key in (*STANDARD, *CONTROLS)}
+        self.extra_values = {}
+        self.actual = {key: tk.StringVar(value="На телефоне · —") for key in (*STANDARD, *CONTROLS, *EXTRA)}
 
         window.title("NEON DADA · Пульт Android")
         window.geometry("1120x780")
@@ -447,7 +455,7 @@ class Console:
         self.make_screen_tools(workspace)
         self.make_credits(workspace)
         workspace.title("НАСТРОЙКИ")
-        for label in ("Галерея", "Экран", "Анимации", "Turbo OS"):
+        for label in ("Галерея", "Экран", "Анимации", "Turbo OS", "Ещё настройки"):
             workspace.link(label, "Галерея", lambda name=label: self.gallery.jump(name))
         workspace.title("ИНСТРУМЕНТЫ")
         for label in ("Живой экран", "До / После", "Хранилище", "Приложения", "CPU", "О проекте"):
@@ -496,7 +504,7 @@ class Console:
 
         def action():
             device, build = self.phone.connect()
-            standard = {key: self.phone.shell("settings", "get", *key) for key in STANDARD}
+            standard = {key: self.phone.shell("settings", "get", *key) for key in (*STANDARD, *EXTRA)}
             turbo = {}
             if device == "dada":
                 try:
@@ -517,7 +525,8 @@ class Console:
             for value in self.actual.values():
                 value.set("На телефоне · —")
             for key, value in result[2].items():
-                self.standard_values[key].set(value)
+                fields = self.extra_values if key in EXTRA else self.standard_values
+                fields[key].set("" if value == "null" else value)
                 self.actual[key].set(self.display_value(key, value))
             for key, field in self.values.items():
                 value = result[3].get(key, "")
@@ -623,6 +632,7 @@ class Console:
             Demo(examples, "battery", variant).pack(side="left", fill="x", expand=True, padx=3)
         ttk.Button(icons, text="Открыть стили значков", command=self.open_icons).pack(anchor="w")
 
+        gallery.heading("Ещё настройки")
         links = gallery.panel("Системные разделы Android", "Открываются на экране подключённого телефона.")
         row = tk.Frame(links, bg=PAPER)
         row.pack(anchor="w")
@@ -630,12 +640,24 @@ class Console:
         section.set("Все настройки")
         section.pack(side="left", padx=(0, 8))
         ttk.Button(row, text="Открыть на телефоне", command=lambda: self.open_settings(SECTIONS[section.get()])).pack(side="left")
+        for group in dict.fromkeys(setting.group for setting in EXTRA.values()):
+            gallery.heading(group)
+            for key, setting in EXTRA.items():
+                if setting.group != group:
+                    continue
+                field = self.extra_values[key] = tk.StringVar()
+                gallery.compact_setting(setting, field, self.actual[key],
+                                        lambda k=key: self.update_setting(k),
+                                        lambda k=key: self.update_setting(k, True))
 
     def display_value(self, key, value):
-        labels = dict(EXAMPLES[key[1]][-1])
-        if key[0] == "global" and key[1].endswith("_scale") and re.fullmatch(r"\d+(?:\.\d+)?", value):
+        labels = dict(EXTRA[key].options if key in EXTRA else EXAMPLES[key[1]][-1])
+        if self.decimal_setting(key) and re.fullmatch(r"-?\d+(?:\.\d+)?", value):
             value = str(float(value))
         return f"На телефоне · {labels.get(value, value) if value != 'null' else 'по умолчанию'}"
+
+    def decimal_setting(self, key):
+        return EXTRA[key].decimal if key in EXTRA else key[0] == "global" and key[1].endswith("_scale")
 
     def capture_variant(self, key, selected, show):
         if selected is None:
@@ -823,20 +845,27 @@ class Console:
         self.task(self.phone.open_turbo_icons, lambda _: self.note.set("Открыл «Иконки элементов». Выбери стиль на телефоне."))
 
     def update_setting(self, key, restore=False):
-        turbo = key in CONTROLS
-        label, low, high = (CONTROLS if turbo else STANDARD)[key]
-        controls = self.values if turbo else self.standard_values
+        extra = EXTRA.get(key)
+        if extra:
+            label, low, high = extra.title, extra.low, extra.high
+            controls = self.extra_values
+        else:
+            turbo = key in CONTROLS
+            label, low, high = (CONTROLS if turbo else STANDARD)[key]
+            controls = self.values if turbo else self.standard_values
         if restore and key not in self.before:
             self.note.set("Для этой настройки ещё нет сохранённого значения.")
             return
         value = self.before[key] if restore else controls[key].get()
         if not restore:
             try:
-                number = float(value.replace(",", ".")) if high == 10 else int(value)
+                number = float(value.replace(",", ".")) if self.decimal_setting(key) else int(value)
                 if not low <= number <= high:
                     raise ValueError(value)
                 value = str(number)
-            except ValueError:
+                if extra and extra.options and value not in dict(extra.options):
+                    raise ValueError(value)
+            except (TypeError, ValueError):
                 self.note.set(f"Для «{label}» допустимо число от {low} до {high}.")
                 return
 
@@ -844,7 +873,12 @@ class Console:
             previous = self.phone.shell("settings", "get", *key)
             verified = self.phone.set_control(key, value)
             if verified != value:
-                raise RuntimeError(f"Android вернул {verified} вместо {value}.")
+                try:
+                    matches = float(verified) == float(value)
+                except ValueError:
+                    matches = False
+                if not matches:
+                    raise RuntimeError(f"Android вернул {verified} вместо {value}.")
             return previous, verified
 
         def done(result):
@@ -862,8 +896,12 @@ class Console:
         self.task(action, done)
 
     def open_settings(self, screen):
-        self.task(lambda: self.phone.shell("am", "start", "-a", "android.settings." + screen),
-                  lambda _: self.note.set("Открыл настройки на телефоне."))
+        def action():
+            result = self.phone.shell("am", "start", "-W", "-a", "android.settings." + screen)
+            if "Error:" in result or "Status: timeout" in result:
+                raise RuntimeError("Этот раздел недоступен на подключённой прошивке.")
+
+        self.task(action, lambda _: self.note.set("Открыл настройки на телефоне."))
 
     def make_storage(self, tabs):
         page = ttk.Frame(tabs.content, padding=23)
