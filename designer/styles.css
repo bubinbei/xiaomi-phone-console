@@ -355,7 +355,13 @@ article.card {
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-[hidden] { display: none !important; }
+article.card.card-wide {
+  grid-column: 1 / -1;
+}
+
+[hidden] {
+  display: none !important;
+}
 
 article.card:hover {
   border-color: #3f455e;
@@ -410,6 +416,112 @@ article.card[data-state="applied"] .state-tag {
   margin: 0.25rem 0 0;
   font-size: 0.84rem;
   color: var(--muted);
+}
+
+/* Status Bar Dual Preview */
+.statusbar-dual {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.statusbar-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem 0.7rem;
+  background: var(--background);
+  border: 1px solid var(--line);
+}
+
+.statusbar-pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+}
+
+.source-tag {
+  padding: 0.12rem 0.4rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.source-tag.is-real {
+  color: var(--cyan);
+  background: rgba(61, 245, 240, 0.1);
+  border: 1px solid rgba(61, 245, 240, 0.45);
+}
+
+.source-tag.is-mock {
+  color: var(--pink);
+  background: rgba(255, 59, 154, 0.1);
+  border: 1px solid rgba(255, 59, 154, 0.45);
+}
+
+article.card[data-state="applied"] .source-tag.is-mock {
+  color: var(--accent);
+  background: rgba(214, 255, 54, 0.12);
+  border-color: rgba(214, 255, 54, 0.5);
+}
+
+.statusbar-meta {
+  color: var(--muted);
+}
+
+/* Явная линия нижней границы строки состояния */
+.statusbar-stage {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--line);
+}
+
+.statusbar-stage::after {
+  content: "";
+  position: absolute;
+  top: var(--edge, 0%);
+  right: 0;
+  left: 0;
+  border-top: 2px dashed var(--cyan);
+}
+
+.statusbar-pane.is-draft .statusbar-stage::after {
+  border-top-color: var(--pink);
+}
+
+.statusbar-pane.is-applied .statusbar-stage::after {
+  border-top-color: var(--accent);
+}
+
+.statusbar-img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.statusbar-strip {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--edge, 0%);
+  overflow: hidden;
+  background: #000;
+}
+
+.statusbar-strip img {
+  transform: translateY(var(--shift, 0%));
+}
+
+.statusbar-bottom-caption {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
 }
 
 /* Comparison Strip */
@@ -606,7 +718,8 @@ footer {
     padding: 1rem;
   }
 
-  .card-grid {
+  .card-grid,
+  .statusbar-dual {
     grid-template-columns: 1fr;
   }
 

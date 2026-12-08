@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from gallery import BG, CYAN, GREEN, INK, LINE, MUTED, PAPER, PINK, Demo, Gallery, Workspace
-from settings_catalog import EXTRA
+from settings_catalog import EXTRA, HEIGHT_KEY, HEIGHT_PRESETS, HEIGHT_SETTING
 
 
 ROOT = Path(__file__).resolve().parent
@@ -25,7 +25,7 @@ ADB_CANDIDATES = (
 )
 CONTROLS = {
     ("system", "desktop_goose_enable"): ("Гусь на рабочем столе", 0, 1),
-    ("global", "custom_status_bar_height"): ("Высота строки состояния", 90, 140),
+    HEIGHT_KEY: (HEIGHT_SETTING.title, HEIGHT_SETTING.low, HEIGHT_SETTING.high),
     ("system", "custom_status_bar_top"): ("Верхний отступ значков", 0, 30),
 }
 STANDARD = {
@@ -49,7 +49,7 @@ EXAMPLES = {
     "desktop_goose_enable": ("Гусь на рабочем столе", "Персонаж Turbo OS поверх рабочего стола.", "goose",
                              (("0", "Без гуся"), ("1", "С гусем"))),
     "custom_status_bar_height": ("Высота строки состояния", "Размер верхней полосы с часами и индикаторами.", "height",
-                                 (("99", "Компактная · 99"), ("123", "Высокая · 123"))),
+                                 HEIGHT_PRESETS),
     "custom_status_bar_top": ("Отступ значков сверху", "Положение значков внутри строки состояния.", "inset",
                               (("12", "Ближе к краю · 12"), ("30", "Ниже · 30"))),
 }
@@ -66,7 +66,6 @@ SECTIONS = {
     "Все настройки": "SETTINGS",
 }
 AWAKE_KEY = ("global", "stay_on_while_plugged_in")
-HEIGHT_KEY = ("global", "custom_status_bar_height")
 STATE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "XiaomiPhoneConsole"
 AWAKE_FILE = STATE_DIR / "screen-sessions.json"
 PACKAGE = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+\Z")

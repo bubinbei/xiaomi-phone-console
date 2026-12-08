@@ -1,5 +1,29 @@
 [
   {
+    "id": "custom_status_bar_height",
+    "kind": "status_bar_dual",
+    "group": "Turbo OS",
+    "title": "Высота строки состояния",
+    "detail": "Сравни эталонный снимок и макет. Пунктир отмечает измеренную границу Android.",
+    "low": 90,
+    "high": 140,
+    "decimal": false,
+    "options": [],
+    "reference": 99,
+    "edge": 99,
+    "presets": [
+      [
+        "99",
+        "Компактная · 99"
+      ],
+      [
+        "123",
+        "Высокая · 123"
+      ]
+    ],
+    "image": "assets/status-context.png"
+  },
+  {
     "id": "screen_brightness",
     "group": "Дисплей",
     "title": "Ручная яркость",

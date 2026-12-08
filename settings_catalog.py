@@ -1,6 +1,7 @@
 """Extra Android controls and public metadata for the designer prototype."""
 
 import json
+import shutil
 from pathlib import Path
 from typing import NamedTuple
 
@@ -16,6 +17,12 @@ class Setting(NamedTuple):
 
 
 TOGGLE = (("0", "Выкл."), ("1", "Вкл."))
+HEIGHT_KEY = ("global", "custom_status_bar_height")
+HEIGHT_SETTING = Setting("Turbo OS", "Высота строки состояния",
+                         "Сравни эталонный снимок и макет. Пунктир отмечает измеренную границу Android.", 90, 140)
+HEIGHT_REFERENCE = 99
+HEIGHT_REFERENCE_EDGE = 99
+HEIGHT_PRESETS = (("99", "Компактная · 99"), ("123", "Высокая · 123"))
 EXTRA = {
     ("system", "screen_brightness"): Setting("Дисплей", "Ручная яркость", "Используется, когда автояркость выключена.", 20, 255),
     ("system", "font_scale"): Setting("Дисплей", "Размер системного шрифта", "Обычный размер — 1,0. Дополнительные размеры зависят от прошивки.", .85, 1.5, True),
@@ -44,8 +51,15 @@ EXTRA = {
 
 def export_designer_catalog():
     catalog = [dict(id=key, **setting._asdict()) for (_, key), setting in EXTRA.items()]
-    target = Path(__file__).resolve().parent / "designer" / "catalog.json"
+    catalog.insert(0, dict(id=HEIGHT_KEY[1], kind="status_bar_dual", **HEIGHT_SETTING._asdict(),
+                           reference=HEIGHT_REFERENCE, edge=HEIGHT_REFERENCE_EDGE, presets=HEIGHT_PRESETS,
+                           image="assets/status-context.png"))
+    root = Path(__file__).resolve().parent
+    target = root / "designer" / "catalog.json"
     target.write_text(json.dumps(catalog, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    assets = target.parent / "assets"
+    assets.mkdir(exist_ok=True)
+    shutil.copyfile(root / "gallery_media" / "status-context.png", assets / "status-context.png")
 
 
 if __name__ == "__main__":

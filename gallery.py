@@ -8,6 +8,8 @@ from base64 import b64encode
 from pathlib import Path
 from tkinter import ttk
 
+from settings_catalog import HEIGHT_PRESETS, HEIGHT_REFERENCE, HEIGHT_REFERENCE_EDGE
+
 
 ROOT = Path(__file__).resolve().parent
 MEDIA = ROOT / "gallery_media"
@@ -250,8 +252,8 @@ class StatusHeight:
         self.value = value
         self.low, self.high = limits
         self.source = tk.PhotoImage(file=MEDIA / "status-context.png")
-        self.edge = 99
-        self.baseline = 99
+        self.edge = HEIGHT_REFERENCE_EDGE
+        self.baseline = HEIGHT_REFERENCE
         self.trial = None
         self.pending = None
         self.sliding = False
@@ -269,7 +271,7 @@ class StatusHeight:
             canvas.bind("<Configure>", self.schedule)
             self.views.append(canvas)
             if column == 0:
-                self.caption = tk.StringVar(value="Пример · 99")
+                self.caption = tk.StringVar(value=f"Эталонный снимок · граница {self.edge} px")
                 tk.Label(section, textvariable=self.caption, bg=PAPER, fg=MUTED).pack(anchor="w")
                 ttk.Button(section, text="Открыть настройки и снять", command=refresh).pack(anchor="w", pady=(6, 0))
             else:
@@ -280,6 +282,10 @@ class StatusHeight:
                 ttk.Entry(controls, textvariable=value, width=5).pack(side="right", padx=(8, 0))
                 self.scale = ttk.Scale(controls, from_=self.low, to=self.high, command=self.drag)
                 self.scale.pack(side="left", fill="x", expand=True)
+                presets = tk.Frame(section, bg=PAPER)
+                presets.pack(anchor="w", pady=(6, 0))
+                for number, label in HEIGHT_PRESETS:
+                    Segment(presets, label, number, value).pack(side="left", padx=(0, 4))
                 ttk.Button(section, text="Снять с этим значением", command=trial).pack(anchor="w", pady=(6, 0))
         feedback(card, value, comparison, apply, undo)
         self.value.trace_add("write", self.schedule)
