@@ -107,43 +107,30 @@ class Gallery(tk.Frame):
         self.anchors[text] = widget
 
     def panel(self, title, detail):
-        card = tk.Frame(self.feed, bg=PAPER, highlightbackground=LINE, highlightthickness=1,
-                        padx=17, pady=13)
-        card.pack(fill="x", pady=(0, 12))
+        border = tk.Frame(self.feed, bg=LINE, highlightbackground=LINE, highlightthickness=1)
+        border.pack(fill="x", pady=(0, 12))
+        card = tk.Frame(border, bg=PAPER, padx=17, pady=13)
+        card.pack(fill="both", expand=True, padx=(4, 0))
         tk.Label(card, text=title, bg=PAPER, fg=INK, font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x")
         tk.Label(card, text=detail, bg=PAPER, fg=MUTED, font=("Segoe UI", 10), anchor="w").pack(fill="x", pady=(3, 10))
         return card
 
-    def status_height(self, value, actual, refresh, trial, apply, undo, limits):
+    def status_height(self, value, comparison, refresh, trial, apply, undo, limits):
         card = self.panel("Высота строки состояния", "Пунктир отмечает нижний край строки. Ниже видна часть системных настроек.")
-        return StatusHeight(card, value, actual, refresh, trial, apply, undo, limits)
+        return StatusHeight(card, value, comparison, refresh, trial, apply, undo, limits)
 
-    def compact_setting(self, setting, value, actual, apply, undo):
+    def compact_setting(self, setting, value, comparison, apply, undo):
         card = self.panel(setting.title, setting.detail)
         row = tk.Frame(card, bg=PAPER)
         row.pack(fill="x")
-        tk.Label(row, textvariable=actual, bg=PAPER, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
-        ttk.Button(row, text="Вернуть", command=undo).pack(side="right", padx=(6, 0))
-        ttk.Button(row, text="Применить", style="Accent.TButton", command=apply).pack(side="right")
         if setting.options:
-            pairs = dict(setting.options)
-            choices = {label: raw for raw, label in setting.options}
-            control = ttk.Combobox(row, values=list(choices), state="readonly", width=13)
-
-            def sync(*_):
-                raw = value.get()
-                if setting.decimal and re.fullmatch(r"\d+(?:\.\d+)?", raw):
-                    raw = str(float(raw))
-                control.set(pairs.get(raw, ""))
-
-            value.trace_add("write", sync)
-            control.bind("<<ComboboxSelected>>", lambda _: value.set(choices[control.get()]))
+            for raw, label in setting.options:
+                Segment(row, label, raw, value, decimal=setting.decimal).pack(side="left", padx=(0, 4))
         else:
-            control = ttk.Entry(row, textvariable=value, width=9)
-            control.bind("<Return>", lambda _: apply())
-        control.pack(side="right", padx=8)
+            NumericControl(row, value, setting.low, setting.high, setting.decimal)
+        feedback(card, value, comparison, apply, undo)
 
-    def setting(self, title, detail, kind, options, value, actual, apply, undo, capture):
+    def setting(self, title, detail, kind, options, value, comparison, apply, undo, capture):
         captures = [MEDIA / f"{kind}-{number}.png" for number, _ in options]
         real_pair = all(path.is_file() for path in captures)
         card = self.panel(title, f"{detail}  ·  {'Снимки Xiaomi 15' if real_pair else 'Иллюстрация'}")
@@ -157,27 +144,22 @@ class Gallery(tk.Frame):
             picture = Demo(variant, kind, number, captures[i] if real_pair else None)
             pictures[number] = picture
             picture.pack(fill="x")
-            choose = ttk.Radiobutton(variant, text=name, value=number, variable=value)
-            choose.pack(fill="x", pady=(3, 0))
-
             def preview(_event=None, selected=number, scene=picture):
                 value.set(selected)
                 scene.play()
 
             picture.bind("<Button-1>", preview)
-            choose.configure(command=preview)
+            Segment(variant, name, number, value, action=preview).pack(fill="x", pady=(3, 0))
 
             def border(*_args, selected=number, scene=picture):
-                scene.configure(highlightbackground=GREEN if value.get() == selected else LINE)
+                scene.configure(highlightbackground=CYAN if value.get() == selected else LINE)
 
             value.trace_add("write", border)
             border()
 
         tools = tk.Frame(card, bg=PAPER)
         tools.pack(fill="x", pady=(9, 0))
-        tk.Label(tools, textvariable=actual, font=("Segoe UI", 9), bg=PAPER, fg=MUTED).pack(side="left")
-        ttk.Button(tools, text="Вернуть", command=undo).pack(side="right", padx=(5, 0))
-        ttk.Button(tools, text="Применить", style="Accent.TButton", command=apply).pack(side="right")
+        feedback(card, value, comparison, apply, undo)
         if kind not in ("brightness", "goose"):
             ttk.Entry(tools, textvariable=value, width=7).pack(side="right", padx=(3, 8))
             tk.Label(tools, text="мс" if kind == "timeout" else "×" if kind in ("window", "transition", "duration") else "Значение",
@@ -191,8 +173,80 @@ class Gallery(tk.Frame):
         ttk.Button(card, text="Снять выбранный вариант", command=capture_variant).pack(anchor="w", pady=(6, 0))
 
 
+class Segment(ttk.Button):
+    def __init__(self, parent, label, option, value, *, action=None, decimal=False):
+        super().__init__(parent, text=label, command=action or (lambda: value.set(option)))
+
+        def update(*_):
+            current = value.get()
+            if decimal and re.fullmatch(r"-?\d+(?:\.\d+)?", current):
+                current = str(float(current))
+            self.configure(style="SegmentActive.TButton" if current == option else "TButton")
+
+        value.trace_add("write", update)
+        update()
+
+
+class NumericControl:
+    def __init__(self, row, value, low, high, decimal):
+        self.changing = False
+        self.scale = ttk.Scale(row, from_=low, to=high, length=190, takefocus=True)
+        self.scale.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        ttk.Entry(row, textvariable=value, width=9).pack(side="left")
+
+        def drag(raw):
+            if not self.changing:
+                number = float(raw)
+                value.set(f"{min(high, max(low, round(number * 20) / 20)):g}" if decimal else str(round(number)))
+
+        def update(*_):
+            try:
+                number = float(value.get().replace(",", "."))
+            except ValueError:
+                number = low
+            if not low <= number <= high:
+                return
+            self.changing = True
+            self.scale.set(number)
+            self.changing = False
+
+        self.scale.configure(command=drag)
+        value.trace_add("write", update)
+        update()
+
+
+def feedback(card, value, comparison, apply, undo):
+    current, changed, describe = comparison
+    row = tk.Frame(card, bg=PAPER)
+    row.pack(fill="x", pady=(9, 0))
+    wording = tk.Label(row, bg=PAPER, fg=MUTED, font=("Segoe UI", 9), anchor="w")
+    wording.pack(side="left", fill="x", expand=True)
+    undo_button = ttk.Button(row, text="Вернуть", command=undo)
+    undo_button.pack(side="right", padx=(5, 0))
+    apply_button = ttk.Button(row, text="Применить", style="Accent.TButton", command=apply)
+    apply_button.pack(side="right")
+
+    def update(*_):
+        before = current.get()
+        selected = value.get()
+        old_label = describe(before) if before else "—"
+        new_label = describe(selected) if selected else old_label
+        draft = bool(selected and new_label != old_label)
+        applied = changed.get()
+        state = "Пробное" if draft else "Применено" if applied else ""
+        color = PINK if draft else GREEN if applied else MUTED
+        card.master.configure(bg=color if state else LINE)
+        wording.configure(text=f"На телефоне · {old_label}  →  Выбрано · {new_label}" + (f"  ·  {state}" if state else ""), fg=color)
+        apply_button.state(("!disabled",) if draft and before else ("disabled",))
+        undo_button.state(("!disabled",) if draft or applied else ("disabled",))
+
+    for field in (value, current, changed):
+        field.trace_add("write", update)
+    update()
+
+
 class StatusHeight:
-    def __init__(self, card, value, actual, refresh, trial, apply, undo, limits):
+    def __init__(self, card, value, comparison, refresh, trial, apply, undo, limits):
         self.value = value
         self.low, self.high = limits
         self.source = tk.PhotoImage(file=MEDIA / "status-context.png")
@@ -227,11 +281,7 @@ class StatusHeight:
                 self.scale = ttk.Scale(controls, from_=self.low, to=self.high, command=self.drag)
                 self.scale.pack(side="left", fill="x", expand=True)
                 ttk.Button(section, text="Снять с этим значением", command=trial).pack(anchor="w", pady=(6, 0))
-        actions = tk.Frame(card, bg=PAPER)
-        actions.pack(fill="x", pady=(10, 0))
-        tk.Label(actions, textvariable=actual, bg=PAPER, fg=MUTED).pack(side="left")
-        ttk.Button(actions, text="Вернуть", command=undo).pack(side="right", padx=(6, 0))
-        ttk.Button(actions, text="Применить", style="Accent.TButton", command=apply).pack(side="right")
+        feedback(card, value, comparison, apply, undo)
         self.value.trace_add("write", self.schedule)
         self.schedule()
 

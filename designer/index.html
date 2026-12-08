@@ -1,28 +1,66 @@
 <!doctype html>
 <html lang="ru">
+
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>NEON DADA — прототип интерфейса</title>
+  <title>NEON DADA — пульт Android</title>
   <link rel="stylesheet" href="styles.css">
 </head>
+
 <body>
   <header class="top">
-    <a class="wordmark" href="#main">NEON DADA</a>
-    <span class="connection">Прототип · демонстрационные данные</span>
+    <div class="brand">
+      <a class="wordmark" href="#main">NEON DADA</a>
+      <span class="build-tag">SYS // 01</span>
+    </div>
+    <div class="telemetry">
+      <span class="badge badge-demo" title="Данные моделируются в браузере">
+        <span class="dot" aria-hidden="true"></span>
+        ДЕМО-СНИМОК · БЕЗ USB
+      </span>
+      <span id="changed-counter" class="badge badge-counter">Изменено: 0</span>
+    </div>
   </header>
+
   <div class="workspace">
-    <nav id="navigation" aria-label="Разделы каталога"></nav>
+    <aside class="sidebar">
+      <div class="nav-label">РАЗДЕЛЫ КАТАЛОГА</div>
+      <nav id="navigation" aria-label="Разделы каталога"></nav>
+    </aside>
+
     <main id="main">
       <header class="hero">
-        <h1>Галерея настроек</h1>
-        <p>Проверь, как выглядят выбор, применение и возврат настройки.</p>
+        <div class="hero-content">
+          <div class="hero-kicker">ANDROID SYSTEM DECK // TURBO OS</div>
+          <h1>Галерея настроек</h1>
+          <p>Сравни текущее значение на устройстве с пробным и примени изменения в один клик.</p>
+        </div>
+        <div class="hero-deco" aria-hidden="true"></div>
       </header>
-      <label class="search">Поиск настройки <input id="filter" type="search" placeholder="Например, яркость"></label>
+
+      <div class="toolbar">
+        <label class="search">
+          <span class="sr-only">Поиск настройки</span>
+          <input id="filter" type="search" placeholder="Поиск по названию или описанию…" autocomplete="off">
+          <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+        </label>
+        <div class="filter-pills" role="group" aria-label="Фильтр состояния">
+          <button type="button" class="pill is-active" data-filter="all" aria-pressed="true">Все</button>
+          <button type="button" class="pill" data-filter="modified" aria-pressed="false">Изменённые</button>
+        </div>
+      </div>
+
       <div id="settings" aria-label="Каталог настроек"></div>
     </main>
   </div>
-  <footer id="status" role="status">Действия в прототипе меняют только данные на этой странице.</footer>
+
+  <footer id="status" role="status">
+    <span class="status-prefix">LOG &gt;</span>
+    <span id="status-text">Прототип готов. Действия меняют только демонстрационные данные на этой странице.</span>
+  </footer>
+
   <script type="module" src="prototype.js"></script>
 </body>
+
 </html>

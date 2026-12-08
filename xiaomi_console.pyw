@@ -405,7 +405,8 @@ class Console:
         self.values = {}
         self.standard_values = {}
         self.extra_values = {}
-        self.actual = {key: tk.StringVar(value="На телефоне · —") for key in (*STANDARD, *CONTROLS, *EXTRA)}
+        self.current = {key: tk.StringVar() for key in (*STANDARD, *CONTROLS, *EXTRA)}
+        self.changed = {key: tk.BooleanVar() for key in self.current}
 
         window.title("NEON DADA · Пульт Android")
         window.geometry("1120x780")
@@ -423,10 +424,11 @@ class Console:
         style.configure("Accent.TButton", background=GREEN, foreground=BG, bordercolor=GREEN,
                         lightcolor=GREEN, darkcolor=GREEN)
         style.map("Accent.TButton", background=[("active", "#ebff91")], foreground=[("active", BG)])
+        style.configure("SegmentActive.TButton", background=CYAN, foreground=BG, bordercolor=CYAN,
+                        lightcolor=CYAN, darkcolor=CYAN)
+        style.map("SegmentActive.TButton", background=[("active", CYAN)], foreground=[("active", BG)])
         style.configure("TFrame", background=BG)
         style.configure("TLabel", background=BG, foreground=INK, font=("Segoe UI", 10))
-        style.configure("TRadiobutton", background=PAPER, foreground=INK, font=("Segoe UI", 10, "bold"))
-        style.map("TRadiobutton", background=[("active", PAPER)])
         style.configure("TCheckbutton", background=PAPER, foreground=INK)
         style.map("TCheckbutton", background=[("active", PAPER)])
         style.map("TCombobox", fieldbackground=[("readonly", "#12141c")], foreground=[("readonly", INK)])
@@ -522,17 +524,18 @@ class Console:
             self.samples.clear()
             self.draw()
             self.clear_preview()
-            for value in self.actual.values():
-                value.set("На телефоне · —")
+            for key, current in self.current.items():
+                current.set("")
+                self.changed[key].set(False)
             for key, value in result[2].items():
                 fields = self.extra_values if key in EXTRA else self.standard_values
                 fields[key].set("" if value == "null" else value)
-                self.actual[key].set(self.display_value(key, value))
+                self.current[key].set(value)
             for key, field in self.values.items():
                 value = result[3].get(key, "")
                 field.set("" if value == "null" else value)
                 if value:
-                    self.actual[key].set(self.display_value(key, value))
+                    self.current[key].set(value)
             self.connection.set(f"USB · {result[0]}")
             self.note.set(f"Подключён {result[0]} · {result[1]}")
             if automatic or self.auto_awake.get():
@@ -615,12 +618,12 @@ class Console:
                 controls = self.values if key in CONTROLS else self.standard_values
                 controls[key] = value
                 if key == HEIGHT_KEY:
-                    self.status_height = gallery.status_height(value, self.actual[key], self.refresh_status_height,
+                    self.status_height = gallery.status_height(value, self.comparison(HEIGHT_KEY), self.refresh_status_height,
                                                                lambda: self.refresh_status_height(trial=True),
                                                                lambda: self.update_setting(HEIGHT_KEY),
                                                                lambda: self.update_setting(HEIGHT_KEY, True), CONTROLS[key][1:])
                     continue
-                gallery.setting(title, detail, kind, options, value, self.actual[key],
+                gallery.setting(title, detail, kind, options, value, self.comparison(key),
                                 lambda k=key: self.update_setting(k),
                                 lambda k=key: self.update_setting(k, True),
                                 lambda selected, show, k=key: self.capture_variant(k, selected, show))
@@ -646,15 +649,20 @@ class Console:
                 if setting.group != group:
                     continue
                 field = self.extra_values[key] = tk.StringVar()
-                gallery.compact_setting(setting, field, self.actual[key],
+                gallery.compact_setting(setting, field, self.comparison(key),
                                         lambda k=key: self.update_setting(k),
                                         lambda k=key: self.update_setting(k, True))
 
     def display_value(self, key, value):
         labels = dict(EXTRA[key].options if key in EXTRA else EXAMPLES[key[1]][-1])
-        if self.decimal_setting(key) and re.fullmatch(r"-?\d+(?:\.\d+)?", value):
-            value = str(float(value))
+        if self.decimal_setting(key) and re.fullmatch(r"-?\d+(?:[.,]\d+)?", value):
+            value = str(float(value.replace(",", ".")))
         return f"На телефоне · {labels.get(value, value) if value != 'null' else 'по умолчанию'}"
+
+    def comparison(self, key):
+        def describe(value):
+            return self.display_value(key, value).removeprefix("На телефоне · ")
+        return self.current[key], self.changed[key], describe
 
     def decimal_setting(self, key):
         return EXTRA[key].decimal if key in EXTRA else key[0] == "global" and key[1].endswith("_scale")
@@ -696,7 +704,7 @@ class Console:
                 message = "Пробный снимок справа. Исходная настройка возвращена."
             else:
                 self.status_height.set_current(*result)
-                self.actual[HEIGHT_KEY].set(self.display_value(HEIGHT_KEY, str(result[2])))
+                self.current[HEIGHT_KEY].set(str(result[2]))
                 message = "Слева текущий снимок строки состояния."
             self.note.set(message)
 
@@ -854,7 +862,9 @@ class Console:
             label, low, high = (CONTROLS if turbo else STANDARD)[key]
             controls = self.values if turbo else self.standard_values
         if restore and key not in self.before:
-            self.note.set("Для этой настройки ещё нет сохранённого значения.")
+            current = self.current[key].get()
+            controls[key].set("" if current == "null" else current)
+            self.note.set("Пробный выбор сброшен.")
             return
         value = self.before[key] if restore else controls[key].get()
         if not restore:
@@ -885,10 +895,13 @@ class Console:
             previous, verified = result
             if restore:
                 self.before.pop(key, None)
-            else:
+            elif self.display_value(key, previous) != self.display_value(key, verified):
                 self.before.setdefault(key, previous)
             controls[key].set("" if verified == "null" else verified)
-            self.actual[key].set(self.display_value(key, verified))
+            self.current[key].set(verified)
+            if key in self.before and self.display_value(key, verified) == self.display_value(key, self.before[key]):
+                self.before.pop(key)
+            self.changed[key].set(key in self.before)
             self.note.set(f"«{label}» — {verified if verified != 'null' else 'по умолчанию'}.")
             if key == HEIGHT_KEY:
                 self.refresh_status_height()
